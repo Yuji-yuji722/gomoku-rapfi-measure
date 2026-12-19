@@ -1,4 +1,4 @@
-// Rapfi WASM worker for play. GPL-3.0-or-later.
+// Rapfi WASM worker for play and analysis. GPL-3.0-or-later.
 importScripts('rapfi-single-simd128.js');
 let mod=null, lines=[];
 async function init(){
@@ -12,15 +12,18 @@ async function init(){
 }
 init().catch(e=>postMessage({type:'error',message:String(e&&e.message||e)}));
 onmessage=ev=>{
-  const d=ev.data; if(d.type!=='search'||!mod) return;
+  const d=ev.data; if(!mod) return;
+  if(d.type!=='search'&&d.type!=='analyze') return;
   lines=[];
   const send=c=>mod.sendCommand(c);
   send('START 15'); send('INFO rule '+d.rule); send('INFO thread_num 1');
   send('INFO show_detail 2'); send('INFO max_node '+d.nodes);
-  const board=['BOARD'].concat(d.own.map(p=>p[0]+','+p[1]+',1'))
+  const boardCmd=d.type==='analyze'?'YXBOARD':'BOARD';
+  const board=[boardCmd].concat(d.own.map(p=>p[0]+','+p[1]+',1'))
     .concat(d.opp.map(p=>p[0]+','+p[1]+',2')).concat(['DONE']).join('\n');
   const t0=performance.now(); send(board);
-  const move=lines[lines.length-1]||'';
+  if(d.type==='analyze') send('YXNBEST 5');
+  const move=lines.filter(l=>/^\d+,\d+$/.test(l)).pop()||'';
   const evalLine=lines.filter(l=>l.startsWith('INFO EVAL')).pop()||'';
-  postMessage({type:'result',id:d.id,wallMs:Math.round(performance.now()-t0),move,evalLine});
+  postMessage({type:'result',id:d.id,wallMs:Math.round(performance.now()-t0),move,evalLine,lines});
 };

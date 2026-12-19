@@ -10,6 +10,8 @@ select,button{font-size:15px;padding:7px 10px;border-radius:6px;border:1px solid
 button:active{background:#e8e0cc} button:disabled{opacity:.45}
 #board{display:block;margin:0 auto;touch-action:manipulation;max-width:96vw}
 #status{font-size:16px;margin:8px 0;min-height:1.4em}
+#anaList button{margin:2px;font-size:13px;padding:4px 7px}
+#anaDetail{background:#fff;border:1px solid #ccc;border-radius:6px;padding:8px;font-size:14px;white-space:pre-wrap}
 #kifu{white-space:pre-wrap;background:#fff;border:1px solid #ccc;border-radius:6px;padding:8px;max-height:160px;overflow:auto;font-size:14px}
 textarea{width:100%;height:90px;font-size:13px}
 .note{font-size:12px;color:#555}
@@ -36,6 +38,27 @@ textarea{width:100%;height:90px;font-size:13px}
 <button id="interrupt" style="display:none">AI思考を中断</button>
 </div>
 <h3>棋譜</h3><div id="kifu"></div>
+<h3>着手分析</h3>
+<div class="controls">
+<label>解析局面数 <select id="anaBudget">
+<option value="500000">50万（標準）</option>
+<option value="2000000">200万（高精度）</option>
+<option value="5000000">500万（上限）</option></select></label>
+<button id="anaPosition">この局面を分析</button>
+<button id="anaAll">全着手分析（50万/手）</button>
+<button id="anaStop" style="display:none">分析を中断</button>
+<button id="anaResume" style="display:none">分析を再開</button>
+</div>
+<div id="anaProgress" class="note"></div>
+<div id="anaList"></div>
+<div id="anaDetail"></div>
+<div class="controls" id="replayCtl" style="display:none">
+<button id="replayBack">◀ 戻る</button>
+<button id="replayFwd">進む ▶</button>
+<button id="replayExit">再生を終了</button>
+<span id="replayInfo"></span>
+</div>
+<p class="note">評価値は手番側から見た値で、プラスが手番側に有利です。+M○は○手先の必勝が証明された状態、-M○は敗勢が証明された状態です。それ以外は評価関数による推定で、勝率ではありません。</p>
 <div class="controls" style="margin-top:8px">
 <button id="export">棋譜を書き出す</button>
 <button id="import">棋譜を読み込む</button>
@@ -44,5 +67,6 @@ textarea{width:100%;height:90px;font-size:13px}
 <p class="note">AIはブラウザ内で計算し、盤面をサーバーへ送りません。エンジン：Rapfi（GPL-3.0-or-later）、評価ネットワーク：CC0。詳細はリポジトリのREADMEをご覧ください。</p>
 <script src="rules.js?v=2"></script>
 <script src="game.js"></script>
+<script src="analysis.js"></script>
 <script src="app.js"></script>
 </body></html>
