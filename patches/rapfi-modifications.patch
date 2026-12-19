@@ -1,0 +1,26 @@
+diff --git a/Rapfi/CMakeLists.txt b/Rapfi/CMakeLists.txt
+index 7661be3..d69cc6e 100644
+--- a/Rapfi/CMakeLists.txt
++++ b/Rapfi/CMakeLists.txt
+@@ -373,7 +373,7 @@ if(EMSCRIPTEN)
+         "-s EXPORT_NAME=Rapfi "
+         "-s EXPORTED_FUNCTIONS=\"['_main','_gomocupLoopOnce','_emscripten_force_exit']\" "
+         "-s EXPORTED_RUNTIME_METHODS=\"['cwrap']\" "
+-        "-s EXIT_RUNTIME=1 "
++        "-s EXIT_RUNTIME=0 "
+         "-s ALLOW_MEMORY_GROWTH=1 "
+         "-s IMPORTED_MEMORY=1 "
+         "-s STACK_SIZE=2MB "
+diff --git a/Rapfi/search/searchoutput.h b/Rapfi/search/searchoutput.h
+index a11d802..1e2bc6a 100644
+--- a/Rapfi/search/searchoutput.h
++++ b/Rapfi/search/searchoutput.h
+@@ -21,6 +21,8 @@
+ #include "../core/pos.h"
+ #include "../core/types.h"
+ 
++#include <vector>
++
+ namespace Search {
+ 
+ class SearchThread;
