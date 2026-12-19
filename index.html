@@ -64,9 +64,9 @@ textarea{width:100%;height:90px;font-size:13px}
 <button id="import">棋譜を読み込む</button>
 </div>
 <textarea id="kifuText" placeholder="書き出した棋譜がここに表示されます。読み込む場合はここに貼り付けてください。"></textarea>
-<p class="note">AIはブラウザ内で計算し、盤面をサーバーへ送りません。エンジン：Rapfi（GPL-3.0-or-later）、評価ネットワーク：CC0。詳細はリポジトリのREADMEをご覧ください。</p>
+<p class="note">通常対局のAIは200万局面を探索します（中断可能）。AIはブラウザ内で計算し、盤面をサーバーへ送りません。エンジン：Rapfi（GPL-3.0-or-later）、評価ネットワーク：CC0。詳細はリポジトリのREADMEをご覧ください。</p>
 <script src="rules.js?v=2"></script>
 <script src="game.js"></script>
-<script src="analysis.js"></script>
-<script src="app.js"></script>
+<script src="analysis.js?v=2"></script>
+<script src="app.js?v=3"></script>
 </body></html>

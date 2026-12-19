@@ -23,7 +23,7 @@
   function negate(ev){ // same position from the other side, one ply later
     if(!ev) return null;
     if(ev.kind==='mate') return {kind:'mated',plies:ev.plies+1,text:'-M'+(ev.plies+1)};
-    if(ev.kind==='mated') return {kind:'mate',plies:Math.max(1,ev.plies-1),text:'+M'+Math.max(1,ev.plies-1)};
+    if(ev.kind==='mated') return {kind:'mate',plies:ev.plies+1,text:'+M'+(ev.plies+1)}; // verified: +M5 before move, -M4 for opponent after
     return {kind:'eval',value:-ev.value,text:String(-ev.value)};
   }
   function statusOf(ev){ // proven mate / proven loss / estimate / undetermined
@@ -82,15 +82,19 @@
       totalNodes};
   }
   // Grade boundaries on loss = score(bestEval)-score(actualEval), mover perspective.
-  // Eval scale: winrate transform uses /200, so at an even position a loss of
-  // 40/120/300/700 corresponds to roughly 5/15/32/47 winrate points.
+  // Eval scale: Rapfi valueToWinRate uses ScalingFactor (default 200, eval.cpp)
+  // as a logistic transform of eval; it is not a measured win probability.
+  // Boundaries are loss thresholds on that eval scale, checked on tactical positions.
   const BOUNDARIES=[ // [maxLoss, grade]
     [40,'好手'],[120,'普通'],[300,'疑問手'],[700,'悪手'],[Infinity,'敗着']];
   function gradeMove(o){
     // o: {actualMove,bestMove,bestEval,actualEval,nodesUsed,nodeBudget}
     const {actualMove,bestMove,bestEval,actualEval}=o;
-    if(!bestEval||!actualEval)
+    const isBestMove=actualMove&&bestMove&&actualMove.x===bestMove.x&&actualMove.y===bestMove.y;
+    if(!bestEval||!actualEval){
+      if(isBestMove) return {grade:'最善手',loss:0,reason:'エンジンの最善手と一致（評価値なし）',provisional:false,status:statusOf(actualEval),bestStatus:statusOf(bestEval)};
       return {grade:'未確定',loss:null,status:'undetermined',provisional:true};
+    }
     const loss=score(bestEval)-score(actualEval);
     const isBest=actualMove&&bestMove&&actualMove.x===bestMove.x&&actualMove.y===bestMove.y;
     let grade, reason='';

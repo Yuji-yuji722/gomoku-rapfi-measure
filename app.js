@@ -1,7 +1,7 @@
 // Play UI. GPL-3.0-or-later.
 'use strict';
 const $=id=>document.getElementById(id);
-const AI_NODES=500000, CHOICE_NODES=100000;
+const AI_NODES=2000000, CHOICE_NODES=100000; // play: 2M nodes; swap2 colour choice: 100k
 let state=null, worker=null, workerReady=false, searchSeq=0, pending=null, lastBest=null, thinkTimer=null, thinkStart=0;
 let statusMsg='';
 
@@ -254,7 +254,9 @@ $('replayFwd').onclick=()=>{ if(replay&&replay.idx<replay.moves.length){replay.i
 $('replayBack').onclick=()=>{ if(replay&&replay.idx>0){replay.idx--;updateReplay();} };
 $('replayExit').onclick=()=>{ replay=null; $('replayCtl').style.display='none'; render(); };
 async function runWholeAnalysis(){
-  if(analyzing||pending||!workerReady) return;
+  if(analyzing||pending) return;
+  if(!workerReady){ $('anaProgress').textContent='エンジン再読み込み中です。準備ができたら自動で再開します…';
+    const iv=setInterval(()=>{ if(workerReady){clearInterval(iv);runWholeAnalysis();} },300); return; }
   analyzing=true; anaStopFlag=false;
   $('anaStop').style.display=''; $('anaResume').style.display='none';
   const total=state.moves.length+1; let done=0;
@@ -292,8 +294,8 @@ $('anaPosition').onclick=async()=>{
   // need before/after for grading a move; for current position just before
   await analyzePosition(i,budget);
   if(i<state.moves.length&&!anaStopFlag) await analyzePosition(i+1,budget);
-  analyzing=false; anaStopFlag=false; $('anaStop').style.display='none';
-  $('anaProgress').textContent='局面分析が完了しました。';
+  analyzing=false; $('anaStop').style.display='none';
+  $('anaProgress').textContent=anaStopFlag?'局面分析を中断しました。':'局面分析が完了しました。'; anaStopFlag=false;
   renderAnalysis(); maybeAI();
 };
 
