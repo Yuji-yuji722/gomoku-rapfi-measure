@@ -1,0 +1,93 @@
+<!DOCTYPE html>
+<html lang="ja"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Rapfi WASM 測定ページ (Phase 3)</title>
+<style>body{font-family:sans-serif;margin:16px;line-height:1.6}button{font-size:16px;padding:8px 14px;margin:4px}
+table{border-collapse:collapse}td,th{border:1px solid #999;padding:4px 8px;font-size:14px}
+textarea{width:100%;height:180px}</style></head><body>
+<h2>Rapfi WASM 測定ページ（Phase 3検証用）</h2>
+<p>固定3局面（序盤・中盤・連珠）を10万／50万／200万局面で探索します。
+「全測定を実行」を押して、終わるまで画面を閉じずにお待ちください（数分かかる場合があります）。
+途中で止めたい場合は「中断」を押してください。直近の読み筋の先頭手を暫定最善手として記録します。</p>
+<p id="status">エンジン読み込み中…（初回は約40MBの読み込みがあります）</p>
+<button id="run" disabled>全測定を実行</button>
+<button id="stop" disabled>中断</button>
+<table id="tbl"><tr><th>局面</th><th>局面数上限</th><th>時間(ms)</th><th>着手</th><th>詳細</th></tr></table>
+<h3>結果（コピーして送ってください）</h3>
+<textarea id="out" readonly></textarea>
+<button id="copy">結果をコピー</button>
+<script>
+const POS = [
+ {name:'opening_freestyle', rule:0, own:[[7,7],[8,8]], opp:[[7,8],[8,7]]},
+ {name:'midgame_freestyle', rule:0, own:[[7,7],[8,8],[6,8],[9,9],[7,10],[10,7]],
+  opp:[[7,8],[8,7],[9,8],[6,9],[10,10],[5,7]]},
+ {name:'renju_mid', rule:4, own:[[7,7],[8,8],[9,7],[6,9],[10,10]],
+  opp:[[7,8],[8,7],[9,9],[6,6],[11,8]]}
+];
+const BUDGETS = [100000, 500000, 2000000];
+let worker, queue = [], current = null, lastBest = '', results = [];
+const $ = id => document.getElementById(id);
+function deviceInfo(){
+  return ['UA: ' + navigator.userAgent,
+    'cores: ' + (navigator.hardwareConcurrency || '?'),
+    'deviceMemoryGB: ' + (navigator.deviceMemory || '?'),
+    'screen: ' + screen.width + 'x' + screen.height + ' dpr ' + devicePixelRatio,
+    'date: ' + new Date().toISOString()].join('\n');
+}
+function startWorker(){
+  worker = new Worker('worker.js');
+  worker.onmessage = ev => {
+    const d = ev.data;
+    if (d.type === 'ready'){ $('status').textContent = '準備完了（初期化 ' + d.initMs + 'ms）'; $('run').disabled = false; }
+    else if (d.type === 'progress'){
+      if (d.line.startsWith('INFO BESTLINE')) lastBest = d.line.split(' ')[2] || '';
+      $('status').textContent = '探索中: ' + (current ? current.name + ' ' + current.nodes : '') + ' / ' + d.line;
+    }
+    else if (d.type === 'result'){
+      results.push({pos: current.name, nodes: current.nodes, wallMs: d.wallMs, move: d.move,
+                    speed: d.speed, eval: d.evalLine, depth: d.depthLine, memMB: d.memMB});
+      addRow(current.name, current.nodes, d.wallMs, d.move, d.speed);
+      next();
+    }
+    else if (d.type === 'error'){ $('status').textContent = 'エラー: ' + d.message; }
+  };
+  worker.onerror = e => { $('status').textContent = 'Workerエラー: ' + e.message; };
+}
+function addRow(a,b,c,d,e){
+  const tr = document.createElement('tr');
+  [a,b,c,d,e].forEach(v => { const td=document.createElement('td'); td.textContent=v; tr.appendChild(td); });
+  $('tbl').appendChild(tr);
+}
+function finish(note){
+  $('status').textContent = note;
+  $('run').disabled = false; $('stop').disabled = true;
+  $('out').value = deviceInfo() + '\n' + note + '\n' +
+    results.map(r => [r.pos, r.nodes, r.wallMs+'ms', 'move '+r.move, r.speed, r.eval, r.depth,
+                      'memMB '+(r.memMB ?? '?')].join(' | ')).join('\n');
+}
+function next(){
+  if (!queue.length){ finish('測定完了'); return; }
+  current = queue.shift(); lastBest = '';
+  $('status').textContent = '探索中: ' + current.name + ' ' + current.nodes;
+  worker.postMessage({type:'run', id: current.name+'_'+current.nodes, ...current});
+}
+$('run').onclick = () => {
+  results = []; queue = [];
+  for (const p of POS) for (const n of BUDGETS) queue.push({...p, nodes:n});
+  $('run').disabled = true; $('stop').disabled = false;
+  next();
+};
+$('stop').onclick = () => {
+  const provisional = lastBest;
+  worker.terminate();
+  if (current) results.push({pos: current.name, nodes: current.nodes, wallMs: 'interrupted',
+    move: provisional + ' (provisional from last PV)', speed:'', eval:'', depth:'', memMB:null});
+  addRow(current ? current.name : '', current ? current.nodes : '', '中断',
+         provisional + '（暫定）', '');
+  queue = []; current = null;
+  finish('中断しました。暫定最善手は直近の読み筋の先頭手です。エンジンを再読み込みします。');
+  startWorker();
+};
+$('copy').onclick = () => { $('out').select(); document.execCommand('copy'); };
+startWorker();
+</script></body></html>

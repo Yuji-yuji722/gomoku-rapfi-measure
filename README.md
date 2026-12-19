@@ -18,3 +18,9 @@ Bundled libraries (cpptoml, lz4, cxxopts, simde) are part of the upstream Rapfi
 source tree at the pinned commit; their licence texts are in that tree under
 Rapfi/external/. The complete corresponding source is the pinned upstream
 commit plus patches/rapfi-modifications.patch, buildable via BUILD.md.
+
+## Play app (Phase 4)
+index.html is the Gomoku/Renju play app (human vs AI / human vs human,
+freestyle / Renju, free opening / swap2). App code (index.html, app.js,
+rules.js, game.js, app-worker.js) is GPL-3.0-or-later. The Phase 3
+measurement page is measure.html.

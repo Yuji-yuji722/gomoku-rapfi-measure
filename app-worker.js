@@ -1,0 +1,26 @@
+// Rapfi WASM worker for play. GPL-3.0-or-later.
+importScripts('rapfi-single-simd128.js');
+let mod=null, lines=[];
+async function init(){
+  const t0=performance.now();
+  mod=await Rapfi({noExitRuntime:true, locateFile:p=>p,
+    onReceiveStdout:s=>{lines.push(s);
+      if(s.startsWith('INFO BESTLINE')) postMessage({type:'progress',line:s});},
+    onReceiveStderr:s=>postMessage({type:'stderr',line:s}),
+    print:()=>{}, printErr:s=>postMessage({type:'stderr',line:s})});
+  postMessage({type:'ready',initMs:Math.round(performance.now()-t0)});
+}
+init().catch(e=>postMessage({type:'error',message:String(e&&e.message||e)}));
+onmessage=ev=>{
+  const d=ev.data; if(d.type!=='search'||!mod) return;
+  lines=[];
+  const send=c=>mod.sendCommand(c);
+  send('START 15'); send('INFO rule '+d.rule); send('INFO thread_num 1');
+  send('INFO show_detail 2'); send('INFO max_node '+d.nodes);
+  const board=['BOARD'].concat(d.own.map(p=>p[0]+','+p[1]+',1'))
+    .concat(d.opp.map(p=>p[0]+','+p[1]+',2')).concat(['DONE']).join('\n');
+  const t0=performance.now(); send(board);
+  const move=lines[lines.length-1]||'';
+  const evalLine=lines.filter(l=>l.startsWith('INFO EVAL')).pop()||'';
+  postMessage({type:'result',id:d.id,wallMs:Math.round(performance.now()-t0),move,evalLine});
+};
