@@ -4,12 +4,21 @@ const $=id=>document.getElementById(id);
 const AI_NODES=2000000, CHOICE_NODES=100000; // play: 2M nodes; swap2 colour choice: 100k
 let state=null, worker=null, workerReady=false, searchSeq=0, pending=null, lastBest=null, thinkTimer=null, thinkStart=0;
 let statusMsg='';
+let thinkInfo=null, lastSearch=null; // {depth,eval,nodes,pv} / last AI search summary
 
 function startWorker(){
   workerReady=false; worker=new Worker('app-worker.js');
   worker.onmessage=ev=>{ const d=ev.data;
     if(d.type==='ready'){ workerReady=true; render(); maybeAI(); }
-    else if(d.type==='progress'&&pending&&pending.kind==='play'){ const m=/INFO BESTLINE\s+(\d+),(\d+)/.exec(d.line); if(m) lastBest={x:+m[1],y:+m[2]}; }
+    else if(d.type==='progress'&&pending&&pending.kind==='play'){
+      thinkInfo=thinkInfo||{};
+      let m=/INFO BESTLINE\s+(.+)$/.exec(d.line);
+      if(m){ const pv=m[1].trim().split(/\s+/).map(s=>{const q=/(\d+),(\d+)/.exec(s);return q?{x:+q[1],y:+q[2]}:null;}).filter(Boolean);
+        if(pv.length){ lastBest=pv[0]; thinkInfo.pv=pv; } }
+      m=/INFO DEPTH (\d+)/.exec(d.line); if(m) thinkInfo.depth=+m[1];
+      m=/INFO EVAL (\S+)/.exec(d.line); if(m) thinkInfo.eval=m[1];
+      m=/INFO TOTALNODES (\d+)/.exec(d.line); if(m) thinkInfo.nodes=+m[1];
+    }
     else if(d.type==='result'&&pending&&d.id===pending.id){ const p=pending; pending=null; stopThinkUI(); p.resolve(d); }
     else if(d.type==='error'){ statusMsg='エンジンエラー: '+d.message; render(); }
   };
@@ -21,7 +30,7 @@ function engineSearch(nodes){
     const own=[],opp=[];
     const drawMoves=replay?state.moves.slice(0,replay.base).concat(replay.moves.slice(0,replay.idx)):state.moves;
   drawMoves.forEach((m,i)=>{ ((i%2===0?Rules.BLACK:Rules.WHITE)===color?own:opp).push([m.x,m.y]); });
-    lastBest=null; pending={id:++searchSeq,resolve,kind:'play'};
+    lastBest=null; thinkInfo=null; pending={id:++searchSeq,resolve,kind:'play'};
     startThinkUI();
     worker.postMessage({type:'search',id:pending.id,rule:state.rule==='renju'?4:0,nodes,own,opp});
   });
@@ -34,7 +43,7 @@ $('interrupt').onclick=()=>{
   const p=pending; pending=null; stopThinkUI();
   worker.terminate(); startWorker(); // reload engine (cached) for next search
   const mv=lastBest||firstLegal();
-  p.resolve({move:mv?mv.x+','+mv.y:'',evalLine:'',interrupted:true});
+  p.resolve({move:mv?mv.x+','+mv.y:'',evalLine:'',interrupted:true,wallMs:Date.now()-thinkStart,nodes:thinkInfo?thinkInfo.nodes:null});
 };
 function firstLegal(){ const b=Rules.boardFromMoves(state.moves);
   for(let r=0;r<8;r++)for(let y=7-r;y<=7+r;y++)for(let x=7-r;x<=7+r;x++)
@@ -51,8 +60,19 @@ async function maybeAI(){
     const r=await engineSearch(nodes);
     const m=/(\d+),(\d+)/.exec(r.move||'');
     const mv=m?{x:+m[1],y:+m[2]}:firstLegal();
-    if(mv){ const res=Game.applyMove(state,mv.x,mv.y);
-      if(!res.ok){ const f=firstLegal(); if(f) Game.applyMove(state,f.x,f.y); } }
+    if(mv){ const idx=state.moves.length; const res=Game.applyMove(state,mv.x,mv.y);
+      let placed=res.ok?mv:null;
+      if(!res.ok){ const f=firstLegal(); if(f&&Game.applyMove(state,f.x,f.y).ok) placed=f; }
+      if(placed){
+        const msg=(r.lines||[]).filter(l=>l.startsWith('MESSAGE Speed')).pop()||'';
+        const nm=/Node (\d+)K/.exec(msg);
+        lastSearch={move:Rules.coordName(placed.x,placed.y),budget:nodes,
+          nodes:r.nodes!=null?r.nodes:(nm?+nm[1]*1000:null),wallMs:r.wallMs,
+          eval:parseEval(r.evalLine),provisional:!!r.interrupted};
+        if(r.interrupted){ state.provisional=(state.provisional||[]).concat([idx]);
+          statusMsg='AIは思考を中断し、暫定手 '+lastSearch.move+' を指しました（探索完了前の手です）'; }
+        else if(state.phase==='play') statusMsg='';
+      } }
     save(); render(); maybeAI();
   } else if(choose==='B'){
     // Evaluate position for side to move (white). Choose colour by eval; add2 if balanced (choice1).
@@ -71,7 +91,14 @@ function actorName(a){
 }
 function statusText(){
   if(!workerReady&&state.mode==='ai') return 'エンジン読み込み中…（初回は約40MBの読み込みがあります）';
-  if(pending) return 'AI思考中… '+Math.round((Date.now()-thinkStart)/1000)+'秒';
+  if(pending){ let s='AI思考中… '+Math.round((Date.now()-thinkStart)/1000)+'秒';
+    if(thinkInfo){ const p=[];
+      if(thinkInfo.depth!=null) p.push('深さ'+thinkInfo.depth);
+      if(thinkInfo.eval!=null) p.push('評価'+thinkInfo.eval);
+      if(thinkInfo.nodes!=null) p.push(thinkInfo.nodes.toLocaleString()+'局面');
+      if(thinkInfo.pv) p.push('読み筋 '+thinkInfo.pv.slice(0,8).map(m=>Rules.coordName(m.x,m.y)).join(' '));
+      if(p.length) s+='（'+p.join('、')+'）'; }
+    return s; }
   if(state.phase==='finished')
     return '対局終了：'+(state.winner===0?'引き分け':(state.winner===Rules.BLACK?'黒':'白')+'の勝ち')+'（'+state.winReason+'）';
   if(state.phase==='swap3') return actorName(state.proposer)+'が開局の3手（黒・白・黒）を置いています（'+(state.moves.length+1)+'手目）';
@@ -120,7 +147,12 @@ function draw(){
 function render(){
   if(!state) return;
   draw(); renderStatus();
-  $('kifu').textContent=state.moves.map((m,i)=>(i+1)+' '+(i%2===0?'黒':'白')+' '+Rules.coordName(m.x,m.y)).join('\n')||'（まだ着手がありません）';
+  const ls=$('lastSearch'); if(ls) ls.textContent=lastSearch?
+    '直近のAI探索：'+lastSearch.move+'、予算'+lastSearch.budget.toLocaleString()+'局面'+
+    (lastSearch.nodes!=null?'、実探索'+lastSearch.nodes.toLocaleString()+'局面':'')+
+    (lastSearch.wallMs!=null?'、'+(lastSearch.wallMs/1000).toFixed(1)+'秒':'')+
+    (lastSearch.provisional?'、暫定手（中断）':'、探索完了'):'';
+  $('kifu').textContent=state.moves.map((m,i)=>(i+1)+' '+(i%2===0?'黒':'白')+' '+Rules.coordName(m.x,m.y)+((state.provisional||[]).includes(i)?'（暫定手）':'')).join('\n')||'（まだ着手がありません）';
   const choose=Game.actorToChoose(state);
   const showChoice=choose&&(state.mode==='hh'||choose==='A');
   $('choice').style.display=showChoice?'':'none';
@@ -134,7 +166,7 @@ function newGameFromUI(){
 }
 $('new').onclick=newGameFromUI;
 $('rematch').onclick=newGameFromUI;
-$('undo').onclick=()=>{ if(pending) return; const r=Game.undo(state);
+$('undo').onclick=()=>{ if(pending) return; const r=Game.undo(state); if(state.provisional) state.provisional=state.provisional.filter(i=>i<state.moves.length);
   statusMsg=r.ok?'':r.reason; save(); render(); };
 $('resign').onclick=()=>{ if(state.phase==='finished')return;
   const actor=state.mode==='ai'?'A':(Game.actorToPlace(state)||Game.actorToChoose(state));
