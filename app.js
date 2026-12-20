@@ -347,7 +347,7 @@ function draw(){
   // drawing only, so taps pass through (incl. tapping a PV point).
   if(typeof rt!=='undefined'&&rt&&rt.pv&&rt.pv.length&&
      typeof Realtime!=='undefined'&&realtimeVisible()){
-    const stones=Realtime.overlayStones(rt.pv,state.moves);
+    const stones=Realtime.overlayStones(Realtime.visiblePv(rt.pv,rtDisplayMode()),state.moves,Infinity);
     ctx.textAlign='center';
     for(const s of stones){
       const cx=pad+s.x*step, cy=pad+s.y*step, r=step*0.46;
@@ -515,6 +515,9 @@ $('viewLatest').onclick=()=>{ viewUpTo=null; replay=null; $('replayCtl').style.d
 let rtOn=false, rtPaused=false, rt=null;
 // rt: {key,pv,eval,depth,nodes,done,started,budgetValue,movesLen}
 function rtBudgetValue(){ return ($('rtBudget')&&$('rtBudget').value)||'500000'; }
+function rtDisplayMode(){
+  return Realtime.normalizeDisplayMode($('rtDisplay')&&$('rtDisplay').value);
+}
 function currentRtKey(){
   return Realtime.positionKey(state.rule,state.moves,rtBudgetValue());
 }
@@ -525,7 +528,7 @@ function syncRealtimeUI(){
   const tg=$('rtToggle');
   if(tg&&tg.setAttribute) tg.setAttribute('aria-pressed',String(rtOn));
   const pb=$('rtPause');
-  if(pb){ pb.style.display=(rtOn&&state&&state.mode==='hh')?'':'none';
+  if(pb){ pb.disabled=!(rtOn&&state&&state.mode==='hh');
     pb.textContent=rtPaused?'分析を再開':'分析を一時停止'; }
   const info=$('rtInfo'); if(!info) return;
   if(!rtOn){ info.textContent=''; return; }
@@ -541,10 +544,15 @@ function syncRealtimeUI(){
   if(rt.eval) parts.push('評価 '+Analysis.evalText(rt.eval));
   if(rt.depth!=null) parts.push('深さ'+rt.depth);
   if(rt.nodes!=null) parts.push(rt.nodes.toLocaleString()+'局面');
-  if(rt.pv&&rt.pv.length) parts.push('読み筋 '+
-    rt.pv.slice(0,Realtime.PV_CAP).map(m=>Rules.coordName(m.x,m.y)).join(' ')+
-    (rt.pv.length>Realtime.PV_CAP?' …':''));
-  const stateLabel=rtPaused?'一時停止中':rt.done?'分析完了':'分析中…';
+  const disp=rtDisplayMode();
+  if(disp==='off') parts.push('読み筋は表示off');
+  else if(rt.pv&&rt.pv.length&&disp==='next')
+    parts.push('次の一手 '+Rules.coordName(rt.pv[0].x,rt.pv[0].y));
+  else if(rt.pv&&rt.pv.length) parts.push('読み筋 '+
+    rt.pv.map(m=>Rules.coordName(m.x,m.y)).join(' '));
+  if(rt.extendNote) parts.push(rt.extendNote);
+  const stateLabel=rtPaused?'一時停止中':rt.extending?'読み筋の続きを調べている…':
+    rt.done?'分析完了':'分析中…';
   info.textContent='リアルタイム分析（'+budgetLabel+'、'+stateLabel+'）：'+parts.join('、');
 }
 function cancelRealtimeSearch(){
@@ -552,6 +560,41 @@ function cancelRealtimeSearch(){
     pending=null; worker.terminate(); startWorker();
   }
   if(rt) rt.started=false;
+}
+// Mate PV extension: engine PV is truncated, so a proven mate was shown
+// only part-way. Re-search the continuation move by move (100k each, mate
+// positions stop early) until five is completed, updating the overlay.
+async function extendRealtimePv(){
+  if(!rt||rt.extending||rtPaused) return;
+  const key=rt.key, base=rt.movesLen;
+  if(!Realtime.matePvIncomplete(rt.eval,rt.pv,pvEndsInWin(base,rt.pv))) return;
+  const sig=rt.pv.map(m=>m.x+','+m.y).join(';');
+  if(rt.extendedSig===sig) return;
+  rt.extending=true; rt.extendNote='読み筋の続きを調べている…';
+  draw(); syncRealtimeUI();
+  try{
+    const extended=await Analysis.extendPv({
+      pv:rt.pv.slice(),
+      maxPlies:Math.max((rt.eval.plies||0)+2,rt.pv.length+30),
+      isWin:p=>pvEndsInWin(base,p),
+      searchBest:async cur=>{
+        if(!rt||rt.key!==key||rtPaused) return null;
+        rt.pv=cur; draw(); syncRealtimeUI();
+        const moves=state.moves.slice(0,base).concat(cur);
+        const promise=engineAnalyzeMoves(moves,100000,'realtime');
+        if(pending){ pending.rtKey=key; pending.rtPvIdx=1; } // not best-line progress
+        const r=await promise;
+        if(r.interrupted||!rt||rt.key!==key) return null;
+        return Analysis.parseSearch(r.lines||[]).bestMove;
+      }});
+    if(!rt||rt.key!==key) return;
+    rt.pv=extended; rt.extendedSig=sig;
+    rt.extendNote=pvEndsInWin(base,extended)?
+      '読み筋を最後まで調べた（'+extended.length+'手）':
+      '読み筋の続きを調べ切れなかった（'+extended.length+'手まで）';
+  } finally {
+    if(rt&&rt.key===key){ rt.extending=false; draw(); syncRealtimeUI(); }
+  }
 }
 function startRealtimeSearch(){
   if(!rt||rt.done||rtPaused||pending||analyzing) return;
@@ -561,7 +604,7 @@ function startRealtimeSearch(){
     const entry=anaCache.get(anaKey(rt.movesLen,nodes));
     if(entry){ rt.pv=entry.search.bestPv||[]; rt.eval=entry.search.bestEval;
       rt.depth=entry.search.depth; rt.nodes=entry.search.totalNodes;
-      rt.done=true; rt.started=true; draw(); syncRealtimeUI(); return; }
+      rt.done=true; rt.started=true; draw(); syncRealtimeUI(); extendRealtimePv(); return; }
   }
   if(!workerReady){ syncRealtimeUI(); return; } // ready handler retries
   rt.started=true;
@@ -582,6 +625,7 @@ function startRealtimeSearch(){
       saveAnaCache();
     }
     draw(); syncRealtimeUI();
+    extendRealtimePv();
   });
 }
 function maybeRealtime(){
@@ -601,7 +645,7 @@ function maybeRealtime(){
   // position or budget changed: drop the old result, analyse the new one
   if(pending&&pending.kind==='realtime') cancelRealtimeSearch();
   rt={key,pv:[],eval:null,depth:null,nodes:null,done:false,started:false,
-    budgetValue:rtBudgetValue(),movesLen:state.moves.length};
+    budgetValue:rtBudgetValue(),movesLen:state.moves.length,extending:false,extendNote:'',extendedSig:null};
   draw(); // clear the old overlay at once; stale results never show
   if(!rtPaused) startRealtimeSearch();
   syncRealtimeUI();
@@ -617,13 +661,25 @@ function onRealtimeProgress(line){
     if(m){ const pv=m[1].trim().split(/\s+/).map(s=>{
         const q=/(\d+),(\d+)/.exec(s); return q?{x:+q[1],y:+q[2]}:null;
       }).filter(Boolean);
-      if(pv.length) rt.pv=pv; }
+      // keep the extended line while progress only repeats its prefix
+      if(pv.length&&!(rt.extendedSig&&Realtime.isPrefix(pv,rt.pv))){
+        rt.pv=pv; rt.extendedSig=null; rt.extendNote='';
+      } }
     m=/^INFO EVAL (\S+)/.exec(line);
     if(m) rt.eval=Analysis.parseEvalToken(m[1]);
   }
   m=/^INFO DEPTH (\d+)/.exec(line); if(m) rt.depth=+m[1];
   m=/^INFO TOTALNODES (\d+)/.exec(line); if(m) rt.nodes=+m[1];
   draw(); syncRealtimeUI();
+  // 制限なし never completes, so a proven mate would stay truncated:
+  // stop the open-ended search and extend the line to the win instead.
+  if(Realtime.isUnlimited(rt.budgetValue)&&!rt.extending&&
+     Realtime.matePvIncomplete(rt.eval,rt.pv,pvEndsInWin(rt.movesLen,rt.pv))&&
+     rt.extendedSig!==rt.pv.map(m=>m.x+','+m.y).join(';')){
+    cancelRealtimeSearch();
+    rt.done=true; rt.started=false;
+    extendRealtimePv();
+  }
 }
 if($('rtToggle')) $('rtToggle').onclick=()=>{
   rtOn=!rtOn;
@@ -640,10 +696,19 @@ if($('rtBudget')) $('rtBudget').onchange=()=>{
       :(Realtime.budgetNodes(rtBudgetValue())/10000)+'万局面にした');
   render(); // key change restarts analysis at the new budget
 };
+if($('rtDisplay')) $('rtDisplay').onchange=()=>{
+  try{ localStorage.setItem('gomoku-rt-display',rtDisplayMode()); }catch(e){}
+  statusMsg='リアルタイム分析の表示を'+
+    ({off:'表示offにした（分析は続く）',next:'次の一手だけにした',
+      max:'max（読み筋全部）にした'})[rtDisplayMode()];
+  draw(); syncRealtimeUI(); renderStatus();
+};
 if($('rtPause')) $('rtPause').onclick=()=>{
   if(!rtOn) return;
   if(rtPaused){
     rtPaused=false;
+    // after an unlimited mate was extended, resume searches again
+    if(rt&&rt.done&&Realtime.isUnlimited(rt.budgetValue)) rt.done=false;
     statusMsg='リアルタイム分析を再開した';
     render(); // maybeRealtime restarts the search for this position
   } else {
@@ -838,10 +903,14 @@ function renderAnalysis(){
   // 6.1 explanation: rule-based, from engine result + board patterns only
   const candForExplain=(g.before.researched&&g.before.researched.results.length)?
     Analysis.mergeResearched(s.candidates,g.before.researched.results):s.candidates;
+  const extKey=i+'|'+(s.bestPv||[]).map(p=>p.x+','+p.y).join(';');
+  const bestPvShown=(typeof pvExtendCache!=='undefined'&&pvExtendCache.get(extKey))||s.bestPv;
+  const bestPvNote=(typeof Realtime!=='undefined'&&Realtime.matePvIncomplete(s.bestEval,bestPvShown,
+    pvEndsInWin(i,bestPvShown||[])))?' …（続きは再生で最後まで調べる）':'';
   const expl=Explain.explainMove({rule:state.rule,moves:state.moves.slice(0,i),
     moveIndex:i,actualMove:m,bestMove:s.bestMove,bestEval:s.bestEval,
     actualEval:g.actualEval,grade:g.grade,loss:g.loss,reason:g.reason,
-    provisional:g.provisional,candidates:candForExplain,bestPv:s.bestPv,
+    provisional:g.provisional,candidates:candForExplain,bestPv:bestPvShown,
     opponentReply:g.after.search.bestMove,opponentPv:g.after.search.bestPv,
     depth:s.depth,budget:g.before.budget});
   const header=(i+1)+'手目 '+(i%2===0?'黒':'白')+' '+Rules.coordName(m.x,m.y)+'：'+g.grade+
@@ -855,7 +924,7 @@ function renderAnalysis(){
       '　評価値（着手側視点）：最善 '+evalText(s.bestEval)+'／実際 '+evalText(g.actualEval)+
       '　差 '+(g.loss==null?'?':g.loss),
     candidateLine(g.before),
-    '最善手の読み筋：'+(s.bestPv?s.bestPv.map(p=>Rules.coordName(p.x,p.y)).join(' '):''),
+    '最善手の読み筋：'+(bestPvShown?bestPvShown.map(p=>Rules.coordName(p.x,p.y)).join(' '):'')+bestPvNote,
     '実際の着手への相手の最善応手：'+(g.after.search.bestMove?
       Rules.coordName(g.after.search.bestMove.x,g.after.search.bestMove.y):'（対局終了）'),
     '解説（上級者向け）'].concat(expl.advanced);
@@ -1327,7 +1396,10 @@ if($('savedImport')) $('savedImport').onclick=()=>{
   try{ rtOn=localStorage.getItem('gomoku-rt-on')==='1';
     const rb=localStorage.getItem('gomoku-rt-budget');
     if(rb&&$('rtBudget')&&['100000','500000','2000000','unlimited'].includes(rb))
-      $('rtBudget').value=rb; }catch(e){}
+      $('rtBudget').value=rb;
+    const rd=localStorage.getItem('gomoku-rt-display');
+    if(rd&&$('rtDisplay')&&Realtime.DISPLAY_MODES.includes(rd))
+      $('rtDisplay').value=rd; }catch(e){}
   loadAnaCache(); loadLearning();
   startWorker(); render();
 })();

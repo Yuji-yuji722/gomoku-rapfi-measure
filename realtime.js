@@ -4,7 +4,32 @@
 // the canvas only, so tapping passes through to place a real stone.
 (function (root) {
   'use strict';
-  const PV_CAP = 12; // stones drawn on the board (text shows the same range)
+  const PV_CAP = 12; // legacy default cap when no display mode is given
+  // 5.9 display modes: 'off' (no PV shown), 'next' (first move only),
+  // 'max' (whole PV, no cap). Analysis itself runs in every mode.
+  const DISPLAY_MODES = ['off', 'next', 'max'];
+  function normalizeDisplayMode(v) {
+    return DISPLAY_MODES.includes(v) ? v : 'max';
+  }
+  function displayCap(mode) {
+    mode = normalizeDisplayMode(mode);
+    return mode === 'off' ? 0 : mode === 'next' ? 1 : Infinity;
+  }
+  function visiblePv(pv, mode) {
+    return (pv || []).slice(0, displayCap(mode));
+  }
+  // Mate claimed but PV does not reach the win: engine PV is truncated
+  // (and the old 12-stone cap cut it further), so it must be extended.
+  function matePvIncomplete(evalObj, pv, endsInWin) {
+    if (!evalObj || (evalObj.kind !== 'mate' && evalObj.kind !== 'mated'))
+      return false;
+    if (endsInWin) return false;
+    return true;
+  }
+  function isPrefix(short, long) {
+    if (!short || !long || short.length > long.length) return false;
+    return short.every((m, i) => m.x === long[i].x && m.y === long[i].y);
+  }
   const UNLIMITED_NODES = 1000000000; // 制限なし: effectively no node cap
   // Budget select value -> node cap. 'unlimited' keeps searching until the
   // position changes, pause, or toggle off.
@@ -27,7 +52,7 @@
     const occupied = new Set((moves || []).map(m => m.x + ',' + m.y));
     const out = [];
     for (const m of pv || []) {
-      if (out.length >= (cap || PV_CAP)) break;
+      if (out.length >= (cap == null ? PV_CAP : cap)) break;
       const k = m.x + ',' + m.y;
       if (occupied.has(k)) continue;
       occupied.add(k);
@@ -42,7 +67,9 @@
     return !!(o && o.on && o.mode === 'hh' && o.phase === 'play' &&
       !o.quiz && !o.replay && o.viewUpTo == null);
   }
-  const api = { PV_CAP, UNLIMITED_NODES, budgetNodes, isUnlimited,
+  const api = { PV_CAP, DISPLAY_MODES, normalizeDisplayMode, displayCap,
+    visiblePv, matePvIncomplete, isPrefix,
+    UNLIMITED_NODES, budgetNodes, isUnlimited,
     positionKey, overlayStones, shouldRun };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.Realtime = api;
