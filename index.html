@@ -49,6 +49,7 @@ textarea{width:100%;height:90px;font-size:13px}
 <button id="anaAll">全着手分析（50万/手）</button>
 <button id="anaStop" style="display:none">分析を中断</button>
 <button id="anaResume" style="display:none">分析を再開</button>
+<button id="anaClear">保存した分析を消去</button>
 </div>
 <div id="anaProgress" class="note"></div>
 <div id="anaList"></div>
@@ -59,7 +60,7 @@ textarea{width:100%;height:90px;font-size:13px}
 <button id="replayExit">再生を終了</button>
 <span id="replayInfo"></span>
 </div>
-<p class="note">評価値は手番側から見た値で、プラスが手番側に有利です。+M○は○手先の必勝が証明された状態、-M○は敗勢が証明された状態です。それ以外は評価関数による推定で、勝率ではありません。</p>
+<p class="note">評価値は手番側から見た値で、プラスが手番側に有利です。+M○は○手以内の必勝が証明された状態、-M○は○手以内の敗勢が証明された状態です。候補手の評価は探索の深さが候補ごとに異なるため目安ですが、「この局面を分析」では上位候補を同一条件で再探索して比べ直します。分析結果はこのブラウザに保存され、再読み込み後も復元されます。それ以外は評価関数による推定で、勝率ではありません。</p>
 <div class="controls" style="margin-top:8px">
 <button id="export">棋譜を書き出す</button>
 <button id="import">棋譜を読み込む</button>
@@ -68,6 +69,6 @@ textarea{width:100%;height:90px;font-size:13px}
 <p class="note">通常対局のAIは200万局面を探索します（中断可能）。AIはブラウザ内で計算し、盤面をサーバーへ送りません。エンジン：Rapfi（GPL-3.0-or-later）、評価ネットワーク：CC0。詳細はリポジトリのREADMEをご覧ください。</p>
 <script src="rules.js?v=2"></script>
 <script src="game.js"></script>
-<script src="analysis.js?v=2"></script>
-<script src="app.js?v=4"></script>
+<script src="analysis.js?v=3"></script>
+<script src="app.js?v=5"></script>
 </body></html>

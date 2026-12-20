@@ -94,7 +94,8 @@ function statusText(){
   if(pending){ let s='AI思考中… '+Math.round((Date.now()-thinkStart)/1000)+'秒';
     if(thinkInfo){ const p=[];
       if(thinkInfo.depth!=null) p.push('深さ'+thinkInfo.depth);
-      if(thinkInfo.eval!=null) p.push('評価'+thinkInfo.eval);
+      if(thinkInfo.eval!=null){ const mm=/^([+-])M(\d+)$/.exec(thinkInfo.eval);
+        p.push(mm?'評価'+thinkInfo.eval+'（'+mm[2]+'手以内の'+(mm[1]==='+'?'必勝':'敗勢')+'証明）':'評価'+thinkInfo.eval); }
       if(thinkInfo.nodes!=null) p.push(thinkInfo.nodes.toLocaleString()+'局面');
       if(thinkInfo.pv) p.push('読み筋 '+thinkInfo.pv.slice(0,8).map(m=>Rules.coordName(m.x,m.y)).join(' '));
       if(p.length) s+='（'+p.join('、')+'）'; }
@@ -195,14 +196,23 @@ $('board').addEventListener('click',ev=>{
 window.addEventListener('resize',draw);
 // ---- Move analysis (Phase 5) ----
 let analyzing=false, anaStopFlag=false, replay=null, anaSelected=null;
-const anaCache=new Map(); // positionKey -> {search,wallMs,budget}
+let anaCache=new Map(); // positionKey -> {search,wallMs,budget,researched?}
+const ANA_STORE_KEY='gomoku-analysis-v1';
+function saveAnaCache(){ try{ localStorage.setItem(ANA_STORE_KEY,
+  Analysis.serializeCache(anaCache)); }catch(e){} }
+function loadAnaCache(){ try{ anaCache=Analysis.deserializeCache(
+  localStorage.getItem(ANA_STORE_KEY)); }catch(e){ anaCache=new Map(); } }
+function clearAnaCache(){ anaCache=new Map();
+  try{ localStorage.removeItem(ANA_STORE_KEY); }catch(e){} }
 const WHOLE_BUDGET=500000;
 function anaKey(prefixLen,budget){ return Analysis.positionKey(state.rule,state.moves,prefixLen,budget); }
-function engineAnalyze(prefixLen,budget){
+function engineAnalyze(prefixLen,budget){ return engineAnalyzeMoves(state.moves.slice(0,prefixLen),budget); }
+function engineAnalyzeMoves(moves,budget){
   return new Promise(resolve=>{
+    const prefixLen=moves.length;
     const color=prefixLen%2===0?Rules.BLACK:Rules.WHITE;
     const own=[],opp=[];
-    state.moves.slice(0,prefixLen).forEach((m,i)=>{
+    moves.forEach((m,i)=>{
       ((i%2===0?Rules.BLACK:Rules.WHITE)===color?own:opp).push([m.x,m.y]); });
     pending={id:++searchSeq,resolve,kind:'analyze'};
     worker.postMessage({type:'analyze',id:pending.id,rule:state.rule==='renju'?4:0,
@@ -215,7 +225,7 @@ async function analyzePosition(prefixLen,budget){
   const r=await engineAnalyze(prefixLen,budget);
   if(r.interrupted) return null;
   const entry={search:Analysis.parseSearch(r.lines||[]),wallMs:r.wallMs,budget};
-  anaCache.set(key,entry);
+  anaCache.set(key,entry); saveAnaCache();
   return entry;
 }
 // grade for move index i (0-based), using searches before/after at given budget
@@ -229,11 +239,43 @@ function moveGrade(i,budget){
     nodesUsed:before.search.totalNodes,nodeBudget:budget});
   return {...g,before,after,actualEval};
 }
-function evalText(ev){
-  if(!ev) return '未確定';
-  if(ev.kind==='mate') return '+M'+ev.plies+'（必勝証明）';
-  if(ev.kind==='mated') return '-M'+ev.plies+'（敗勢証明）';
-  return (ev.value>0?'+':'')+ev.value+'（推定）';
+function evalText(ev){ return Analysis.evalText(ev); }
+
+// 5.5: candidate display. MultiPV evals mix depths -> label as 目安 with depth.
+// After single-position analysis, top candidates are re-searched at equal
+// budget each, so their evals are same-condition comparisons.
+function candidateLine(entry){
+  const s=entry.search;
+  const fmt=c=>Rules.coordName(c.move.x,c.move.y)+' '+evalText(c.eval)+
+    (c.depth!=null?'（深さ'+c.depth+'）':'');
+  if(entry.researched&&entry.researched.results.length){
+    const merged=Analysis.mergeResearched(s.candidates,entry.researched.results);
+    return '候補手（上位候補を各'+(entry.researched.perBudget/10000)+
+      '万局面の同一条件で再探索した評価）：'+merged.map(fmt).join('、');
+  }
+  return '候補手（評価は目安です。候補ごとに探索の深さが異なります）：'+
+    s.candidates.map(fmt).join('、');
+}
+async function researchCandidates(prefixLen,budget){
+  const entry=anaCache.get(anaKey(prefixLen,budget));
+  if(!entry) return;
+  const perBudget=Math.min(budget,2000000); // equal budget per candidate, capped
+  const targets=entry.search.candidates.slice(0,5).map(c=>c.move);
+  if(prefixLen<state.moves.length){ const am=state.moves[prefixLen];
+    if(!targets.some(m=>m.x===am.x&&m.y===am.y)) targets.push(am); }
+  const results=[];
+  for(let k=0;k<targets.length;k++){
+    if(anaStopFlag) break;
+    $('anaProgress').textContent='候補手を同一条件で再探索中：'+(k+1)+'／'+targets.length+
+      '手（各'+(perBudget/10000)+'万局面）…';
+    const moves=state.moves.slice(0,prefixLen).concat([targets[k]]);
+    const r=await engineAnalyzeMoves(moves,perBudget);
+    if(r.interrupted) break;
+    const search=Analysis.parseSearch(r.lines||[]);
+    results.push({move:targets[k],eval:Analysis.negate(search.bestEval),
+      depth:search.depth,pv:[targets[k]].concat(search.bestPv||[])});
+  }
+  if(results.length){ entry.researched={perBudget,results}; saveAnaCache(); }
 }
 function renderAnalysis(){
   const list=$('anaList'); if(!list||!state) return;
@@ -260,7 +302,7 @@ function renderAnalysis(){
     '最善手：'+(s.bestMove?Rules.coordName(s.bestMove.x,s.bestMove.y):'?')+
       '　評価値（着手側視点）：最善 '+evalText(s.bestEval)+'／実際 '+evalText(g.actualEval)+
       '　差 '+(g.loss==null?'?':g.loss),
-    '候補手：'+s.candidates.map(c=>Rules.coordName(c.move.x,c.move.y)+' '+evalText(c.eval)).join('、'),
+    candidateLine(g.before),
     '最善手の読み筋：'+(s.bestPv?s.bestPv.map(p=>Rules.coordName(p.x,p.y)).join(' '):''),
     '実際の着手への相手の最善応手：'+(g.after.search.bestMove?
       Rules.coordName(g.after.search.bestMove.x,g.after.search.bestMove.y):'（対局終了）')];
@@ -309,6 +351,8 @@ async function runWholeAnalysis(){
   renderAnalysis(); maybeAI();
 }
 $('anaAll').onclick=runWholeAnalysis;
+$('anaClear').onclick=()=>{ clearAnaCache();
+  $('anaProgress').textContent='保存した分析結果を消去しました。'; renderAnalysis(); };
 $('anaResume').onclick=runWholeAnalysis;
 $('anaStop').onclick=()=>{
   if(!pending||pending.kind!=='analyze') return;
@@ -326,6 +370,7 @@ $('anaPosition').onclick=async()=>{
   // need before/after for grading a move; for current position just before
   await analyzePosition(i,budget);
   if(i<state.moves.length&&!anaStopFlag) await analyzePosition(i+1,budget);
+  if(!anaStopFlag) await researchCandidates(i,budget);
   analyzing=false; $('anaStop').style.display='none';
   $('anaProgress').textContent=anaStopFlag?'局面分析を中断しました。':'局面分析が完了しました。'; anaStopFlag=false;
   renderAnalysis(); maybeAI();
@@ -339,6 +384,7 @@ $('anaPosition').onclick=async()=>{
       $('rule').value=state.rule;$('opening').value=state.opening;$('mode').value=state.mode;$('side').value=state.humanSide; }
   }catch(e){}
   if(!restored) state=Game.newGame({rule:'freestyle',opening:'free',mode:'ai',humanSide:'black'});
+  loadAnaCache();
   startWorker(); render();
 })();
 

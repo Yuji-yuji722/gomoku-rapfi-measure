@@ -125,6 +125,57 @@
   function positionKey(rule,moves,prefixLen,budget){
     return rule+'|'+budget+'|'+moves.slice(0,prefixLen).map(m=>m.x+','+m.y).join(';');
   }
-  const api={parseEvalToken,score,negate,statusOf,parseSearch,gradeMove,positionKey,BOUNDARIES};
+  // Engine identity for saved analysis: bump when engine/network changes so
+  // stale results from a different engine are never restored.
+  const ENGINE_VERSION='rapfi-1387d11-mix9svq-1';
+  // 5.6: mate distance is an upper bound ("within n plies"), not exact.
+  function evalText(ev){
+    if(!ev) return '未確定';
+    if(ev.kind==='mate') return '+M'+ev.plies+'（'+ev.plies+'手以内の必勝証明）';
+    if(ev.kind==='mated') return '-M'+ev.plies+'（'+ev.plies+'手以内の敗勢証明）';
+    return (ev.value>0?'+':'')+ev.value+'（推定）';
+  }
+  // 5.5: merge equal-budget re-search results over MultiPV candidates.
+  // researched: [{move,eval,depth,pv}] with eval from mover perspective.
+  // Returns candidates sorted by re-searched eval where available.
+  function mergeResearched(candidates,researched){
+    const byKey=new Map((researched||[]).map(r=>[r.move.x+','+r.move.y,r]));
+    const merged=candidates.map(c=>{
+      const r=byKey.get(c.move.x+','+c.move.y);
+      return r?{move:c.move,eval:r.eval,depth:r.depth,pv:r.pv||c.pv,researched:true}
+              :{...c,researched:false};
+    });
+    // researched moves not in candidate list (e.g. actual move) are appended
+    for(const r of researched||[])
+      if(!merged.some(c=>c.move.x===r.move.x&&c.move.y===r.move.y))
+        merged.push({move:r.move,eval:r.eval,depth:r.depth,pv:r.pv,researched:true});
+    merged.sort((a,b)=>(score(b.eval)??-Infinity)-(score(a.eval)??-Infinity));
+    return merged;
+  }
+  // 5.7: serialize analysis cache (Map key->entry) with version + caps.
+  // Oldest entries (Map insertion order) are evicted first.
+  const CACHE_MAX_ENTRIES=200, CACHE_MAX_CHARS=1500000;
+  function serializeCache(cache,version){
+    let entries=[...cache.entries()];
+    if(entries.length>CACHE_MAX_ENTRIES) entries=entries.slice(-CACHE_MAX_ENTRIES);
+    let s=JSON.stringify({version:version||ENGINE_VERSION,entries});
+    while(s.length>CACHE_MAX_CHARS&&entries.length>1){
+      entries=entries.slice(Math.ceil(entries.length/4));
+      s=JSON.stringify({version:version||ENGINE_VERSION,entries});
+    }
+    return s;
+  }
+  function deserializeCache(json,version){
+    try{
+      const d=JSON.parse(json);
+      if(!d||d.version!==(version||ENGINE_VERSION)||!Array.isArray(d.entries))
+        return new Map();
+      return new Map(d.entries.filter(e=>Array.isArray(e)&&e.length===2&&
+        typeof e[0]==='string'&&e[1]&&e[1].search));
+    }catch(e){ return new Map(); }
+  }
+  const api={parseEvalToken,score,negate,statusOf,parseSearch,gradeMove,positionKey,
+    BOUNDARIES,ENGINE_VERSION,evalText,mergeResearched,serializeCache,deserializeCache,
+    CACHE_MAX_ENTRIES,CACHE_MAX_CHARS};
   if(typeof module!=='undefined'&&module.exports) module.exports=api; else root.Analysis=api;
 })(typeof window!=='undefined'?window:this);
