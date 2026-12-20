@@ -274,7 +274,7 @@
     if(o.reason&&o.reason!=='必勝を逃した'&&o.reason!=='敗勢に入った')
       advanced.push(o.reason+'。');
     else if(isBest) advanced.push('最善手と一致。');
-    else if(o.loss!=null)
+    else if(o.loss!=null&&!bestMate&&!actualMate&&!actualMated)
       advanced.push(o.loss<=40?'最善手とほぼ同じ評価。':
         o.loss<=120?'最善手より少し損をした。':
         o.loss<=300?'最善手よりはっきり損をした。':
