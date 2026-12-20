@@ -369,11 +369,13 @@ $('openingBudget').onchange=()=>{
   try{ localStorage.setItem('gomoku-opening-budget',String(openingBudget())); }catch(e){}
   $('openingBudget').value=openingBudget(); };
 $('export').onclick=()=>{ $('kifuText').value=Game.formatKifu(state); $('kifuText').select(); };
-$('import').onclick=()=>{ const r=Game.parseKifu($('kifuText').value);
+$('exportPlain').onclick=()=>{ $('kifuText').value=Game.formatKifuPlain(state); $('kifuText').select();
+  statusMsg='座標だけ書き出した（開局の判断やルールは含まれない）'; render(); };
+$('import').onclick=()=>{ const r=Game.parseKifu($('kifuText').value,{rule:$('rule').value,mode:$('mode').value,humanSide:$('side').value});
   if(!r.ok){ statusMsg='読み込み失敗：'+r.reason; render(); return; }
   state=r.state; viewUpTo=null; replay=null; anaSelected=null; quiz=null; $('replayCtl').style.display='none'; $('rule').value=state.rule; $('opening').value=state.opening;
   $('mode').value=state.mode; $('side').value=state.humanSide;
-  statusMsg='棋譜を読み込んだ'; save(); render(); maybeAI(); };
+  statusMsg='棋譜を読み込んだ（'+(r.format||'形式不明')+'）'; save(); render(); maybeAI(); };
 $('board').addEventListener('click',ev=>{
   if(pending||analyzing||replay||!state) return;
   const cv=$('board'), rect=cv.getBoundingClientRect();

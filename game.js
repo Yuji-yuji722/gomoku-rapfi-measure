@@ -185,18 +185,101 @@
     const lines=s.moves.map((m,i)=>(i+1)+' '+(i%2===0?'黒':'白')+' '+Rules.coordName(m.x,m.y));
     return head.concat(lines).join('\n')+'\n';
   }
-  function parseKifu(text){
-    const meta={}; const coords=[];
-    for(const raw of text.split(/\r?\n/)){
+  // --- 7.2 kifu format compatibility ---
+  // Import auto-detects: own v1 format (with # metadata incl. Taraguchi),
+  // renju.net concatenated coordinates (h8i9j10...), plain coordinate
+  // sequences (space/comma/semicolon/newline separated, optional move
+  // numbers and 黒/白/B/W/●/○ markers, paired lines), SGF GM[4]
+  // (;B[hh];W[ii]...), and Piskvork/Gomocup numeric coordinates
+  // (x,y lines, BOARD x,y,field lines, TURN x,y). Plain formats carry no
+  // rule/opening metadata: defaults (selected rule etc.) apply, opening=free.
+  function normalizeText(t){
+    return t.replace(/[Ａ-Ｚａ-ｚ０-９]/g,c=>String.fromCharCode(c.charCodeAt(0)-0xFEE0))
+      .replace(/，/g,',').replace(/；/g,';').replace(/：/g,':').replace(/．/g,'.');
+  }
+  function extractMoves(text){
+    const meta={}; const body=[];
+    for(const raw of normalizeText(text).split(/\r?\n/)){
       const line=raw.trim(); if(!line) continue;
       if(line.startsWith('#')){ const m=/^#\s*(\w+):\s*(\S*)$/.exec(line); if(m) meta[m[1]]=m[2]; continue; }
-      const parts=line.split(/\s+/); const c=Rules.parseCoord(parts[parts.length-1]);
-      if(!c) return {ok:false,reason:'読めない行がある: '+line};
-      coords.push(c);
+      body.push(line);
     }
-    const s=newGame({rule:meta.rule==='renju'?'renju':'freestyle', mode:meta.mode==='hh'?'hh':'ai',
+    const joined=body.join('\n');
+    if(!joined.trim()) return {ok:false,reason:'棋譜が空'};
+    // SGF
+    if(/\(\s*;/.test(joined)||/\bGM\[\d+\]/.test(joined)){
+      const gm=/\bGM\[(\d+)\]/.exec(joined);
+      if(gm&&gm[1]!=='4') return {ok:false,reason:'SGFのGM['+gm[1]+']は五目並べ・連珠（GM[4]）ではない'};
+      const sz=/\bSZ\[(\d+)(?::(\d+))?\]/.exec(joined);
+      if(sz&&(sz[1]!=='15'||(sz[2]&&sz[2]!=='15')))
+        return {ok:false,reason:'SGFの盤の大きさSZ['+sz[1]+']は15路ではない'};
+      const coords=[]; const re=/;([BW])\[([a-z]{0,2})\]/g; let m;
+      while((m=re.exec(joined))){
+        const n=coords.length+1, want=n%2===1?'B':'W';
+        if(m[1]!==want) return {ok:false,reason:n+'手目の色が合わない（SGF）'};
+        if(m[2].length!==2||m[2]==='tt')
+          return {ok:false,reason:n+'手目がパスまたは読めない（SGF）'};
+        const x=m[2].charCodeAt(0)-97, y=m[2].charCodeAt(1)-97;
+        if(x<0||x>14||y<0||y>14) return {ok:false,reason:n+'手目が盤の外（SGF）'};
+        coords.push({x,y});
+      }
+      if(!coords.length) return {ok:false,reason:'SGFに着手が見つからない'};
+      return {ok:true,meta,coords,format:'SGF'};
+    }
+    // Piskvork / Gomocup numeric coordinates (0-based, origin top-left)
+    const numLines=body.filter(l=>/^(BOARD|DONE)$/i.test(l)||/^(TURN\s+)?\d{1,2}\s*,\s*\d{1,2}(\s*,\s*[123])?$/i.test(l));
+    if(numLines.length&&numLines.length===body.length){
+      const coords=[];
+      for(const l of body){
+        if(/^(BOARD|DONE)$/i.test(l)) continue;
+        const m=/^(?:TURN\s+)?(\d{1,2})\s*,\s*(\d{1,2})(?:\s*,\s*([123]))?$/i.exec(l);
+        const x=+m[1], y=+m[2], n=coords.length+1;
+        if(x>14||y>14) return {ok:false,reason:n+'手目が盤の外（数値座標）'};
+        coords.push({x,y});
+      }
+      if(!coords.length) return {ok:false,reason:'着手が見つからない'};
+      return {ok:true,meta,coords,format:'数値座標'};
+    }
+    // Coordinate text: tokenise, allowing concatenated renju.net style.
+    // Strip move numbers / colour markers, but validate colours when present.
+    const coords=[]; let pendingColor=null;
+    const src=joined.replace(/[()\[\]{}]/g,' ');
+    const tokenRe=/(黒|白|●|○|Black|White|\bB\b|\bW\b)|([a-oA-O])(1[0-5]|[1-9])(?![0-9])|(\d+)\s*(?:手目|[.:])?/gi;
+    let m, lastIndex=0, sawCoord=false;
+    const junkBetween=(a,b)=>src.slice(a,b).replace(/[\s,;、・\/|_-]/g,'');
+    while((m=tokenRe.exec(src))){
+      const junk=junkBetween(lastIndex,m.index);
+      if(junk) return {ok:false,reason:'読めない部分がある: '+junk.slice(0,20)};
+      lastIndex=tokenRe.lastIndex;
+      if(m[1]){ pendingColor=/黒|●|Black|^B$/i.test(m[1])?'black':'white'; continue; }
+      if(m[2]){
+        sawCoord=true;
+        const c=Rules.parseCoord(m[2]+m[3]), n=coords.length+1;
+        if(pendingColor&&pendingColor!==(n%2===1?'black':'white'))
+          return {ok:false,reason:n+'手目の色が合わない'};
+        pendingColor=null; coords.push(c); continue;
+      }
+      // bare number: move number, ignore (paired lines number pairs)
+    }
+    const tail=junkBetween(lastIndex,src.length);
+    if(tail) return {ok:false,reason:'読めない部分がある: '+tail.slice(0,20)};
+    if(!sawCoord) return {ok:false,reason:'着手が見つからない'};
+    const format=meta.rule?'このアプリの形式':
+      (/^[a-oA-O0-9]+$/.test(joined.replace(/\s/g,''))?'renju.net形式（連続した座標）':'座標の並び');
+    return {ok:true,meta,coords,format};
+  }
+  function formatKifuPlain(s){
+    return s.moves.map(m=>Rules.coordName(m.x,m.y)).join(' ')+'\n';
+  }
+  function parseKifu(text,defaults){
+    defaults=defaults||{};
+    const ex=extractMoves(text);
+    if(!ex.ok) return ex;
+    const meta=ex.meta, coords=ex.coords;
+    const s=newGame({rule:meta.rule?(meta.rule==='renju'?'renju':'freestyle'):(defaults.rule==='renju'?'renju':'freestyle'),
+      mode:meta.mode?(meta.mode==='hh'?'hh':'ai'):(defaults.mode==='hh'?'hh':'ai'),
       opening:meta.opening==='swap2'?'swap2':(meta.opening==='taraguchi'?'taraguchi':'free'),
-      humanSide:meta.humanSide==='white'?'white':'black'});
+      humanSide:meta.humanSide?(meta.humanSide==='white'?'white':'black'):(defaults.humanSide==='white'?'white':'black')});
     const taraDec={};
     if(meta.taraDecisions) for(const part of meta.taraDecisions.split(','))
       { const m=/^(\d+):(\w+)$/.exec(part); if(m) taraDec[m[1]]=m[2]; }
@@ -248,12 +331,12 @@
           if(!r.ok) return {ok:false,reason:'開局の記録が不正: '+r.reason}; }
       }
     }
-    return {ok:true,state:s};
+    return {ok:true,state:s,format:ex.format};
   }
   // include swapResolvedAt in export for exact round-trip
   const _format=formatKifu;
   formatKifu=function(s){ return _format(s).replace('# blackPlayer:', '# swapResolvedAt: '+(s.swapResolvedAt==null?'':s.swapResolvedAt)+'\n# blackPlayer:'); };
   const api={newGame,turnColor,actorToPlace,actorToChoose,applyMove,applyChoice,
-    applyCandidate,candidatesSymmetric,taraRadius,isOpeningMove,undo,resign,formatKifu,parseKifu};
+    applyCandidate,candidatesSymmetric,taraRadius,isOpeningMove,undo,resign,formatKifu,formatKifuPlain,parseKifu,extractMoves};
   if(typeof module!=='undefined'&&module.exports) module.exports=api; else root.Game=api;
 })(typeof window!=='undefined'?window:this);

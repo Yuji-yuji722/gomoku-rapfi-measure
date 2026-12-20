@@ -127,15 +127,16 @@ select,button{min-height:46px}
 </div></div>
 <div class="controls" style="margin-top:8px">
 <button id="export">棋譜を書き出す</button>
+<button id="exportPlain">座標だけ書き出す</button>
 <button id="import">棋譜を読み込む</button>
 </div>
-<textarea id="kifuText" placeholder="書き出した棋譜がここに表示される。読み込む場合はここに貼り付ける。"></textarea>
+<textarea id="kifuText" placeholder="書き出した棋譜がここに表示される。読み込む場合はここに貼り付ける。h8 i9 j8 のような座標の並び、renju.net形式（h8i9j8）、番号・黒白付き、SGF、数値座標も読み込める。"></textarea>
 <p class="note">通常対局のAIの探索局面数は上の「対局の探索局面数」で対局の途中でも自由に変えられる（初期値200万。考え中に変えた場合は次のAIの手から使う。中断も可能）。公式開局（五珠交代打ち）のAIの探索局面数は「開局の探索局面数」で自由に変えられる（初期値200万。候補10か所の評価と選択では、合計が設定値ほどになるよう分けて使う）。公式開局の手は分析の対象外。AIはブラウザ内で計算し、盤面をサーバーへ送らない。エンジン：Rapfi（GPL-3.0-or-later）、評価ネットワーク：CC0。詳細はリポジトリのREADMEを見る。</p>
 <script src="rules.js?v=2"></script>
-<script src="game.js?v=3"></script>
+<script src="game.js?v=4"></script>
 <script src="analysis.js?v=6"></script>
 <script src="explain.js?v=2"></script>
 <script src="boardview.js?v=3"></script>
 <script src="learning.js?v=1"></script>
-<script src="app.js?v=16"></script>
+<script src="app.js?v=17"></script>
 </body></html>
