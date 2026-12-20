@@ -196,6 +196,9 @@ $('board').addEventListener('click',ev=>{
 window.addEventListener('resize',draw);
 // ---- Move analysis (Phase 5) ----
 let analyzing=false, anaStopFlag=false, replay=null, anaSelected=null;
+let anaLevel='beginner'; // 6.1 explanation level
+try{ const lv=localStorage.getItem('gomoku-ana-level');
+  if(lv==='advanced'||lv==='beginner') anaLevel=lv; }catch(e){}
 let anaCache=new Map(); // positionKey -> {search,wallMs,budget,researched?}
 const ANA_STORE_KEY='gomoku-analysis-v1';
 function saveAnaCache(){ try{ localStorage.setItem(ANA_STORE_KEY,
@@ -297,15 +300,31 @@ function renderAnalysis(){
   if(!g){ det.textContent=(i+1)+'手目 '+(i%2===0?'黒':'白')+' '+Rules.coordName(m.x,m.y)+
     '：未分析。「最初から」または「この手のみ」を実行する。'; return; }
   const s=g.before.search;
-  const lines=[(i+1)+'手目 '+(i%2===0?'黒':'白')+' '+Rules.coordName(m.x,m.y)+'：'+g.grade+
-      (g.provisional?'（暫定）':'')+(g.reason?'　'+g.reason:''),
+  // 6.1 explanation: rule-based, from engine result + board patterns only
+  const candForExplain=(g.before.researched&&g.before.researched.results.length)?
+    Analysis.mergeResearched(s.candidates,g.before.researched.results):s.candidates;
+  const expl=Explain.explainMove({rule:state.rule,moves:state.moves.slice(0,i),
+    moveIndex:i,actualMove:m,bestMove:s.bestMove,bestEval:s.bestEval,
+    actualEval:g.actualEval,grade:g.grade,loss:g.loss,reason:g.reason,
+    provisional:g.provisional,candidates:candForExplain,bestPv:s.bestPv,
+    opponentReply:g.after.search.bestMove,opponentPv:g.after.search.bestPv,
+    depth:s.depth,budget:g.before.budget});
+  const header=(i+1)+'手目 '+(i%2===0?'黒':'白')+' '+Rules.coordName(m.x,m.y)+'：'+g.grade+
+      (g.provisional?'（暫定）':'')+(g.reason?'　'+g.reason:'');
+  let lines;
+  if(anaLevel==='beginner'){
+    lines=[header,'解説（初心者向け）'].concat(expl.beginner);
+  } else {
+    lines=[header,
     '最善手：'+(s.bestMove?Rules.coordName(s.bestMove.x,s.bestMove.y):'?')+
       '　評価値（着手側視点）：最善 '+evalText(s.bestEval)+'／実際 '+evalText(g.actualEval)+
       '　差 '+(g.loss==null?'?':g.loss),
     candidateLine(g.before),
     '最善手の読み筋：'+(s.bestPv?s.bestPv.map(p=>Rules.coordName(p.x,p.y)).join(' '):''),
     '実際の着手への相手の最善応手：'+(g.after.search.bestMove?
-      Rules.coordName(g.after.search.bestMove.x,g.after.search.bestMove.y):'（対局終了）')];
+      Rules.coordName(g.after.search.bestMove.x,g.after.search.bestMove.y):'（対局終了）'),
+    '解説（上級者向け）'].concat(expl.advanced);
+  }
   det.textContent=lines.join('\n');
   const rb=document.createElement('div');
   const b1=document.createElement('button'); b1.textContent='最善手の読み筋を再生';
@@ -350,6 +369,9 @@ async function runWholeAnalysis(){
   $('anaResume').style.display=remaining>0?'':'none';
   renderAnalysis(); maybeAI();
 }
+$('anaLevel').onchange=()=>{ anaLevel=$('anaLevel').value;
+  try{ localStorage.setItem('gomoku-ana-level',anaLevel); }catch(e){}
+  renderAnalysis(); };
 $('anaAll').onclick=runWholeAnalysis;
 $('anaClear').onclick=()=>{ clearAnaCache();
   $('anaProgress').textContent='保存した分析結果を消去した。'; renderAnalysis(); };
@@ -384,6 +406,7 @@ $('anaPosition').onclick=async()=>{
       $('rule').value=state.rule;$('opening').value=state.opening;$('mode').value=state.mode;$('side').value=state.humanSide; }
   }catch(e){}
   if(!restored) state=Game.newGame({rule:'freestyle',opening:'free',mode:'ai',humanSide:'black'});
+  $('anaLevel').value=anaLevel;
   loadAnaCache();
   startWorker(); render();
 })();
