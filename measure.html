@@ -6,14 +6,14 @@
 table{border-collapse:collapse}td,th{border:1px solid #999;padding:4px 8px;font-size:14px}
 textarea{width:100%;height:180px}</style></head><body>
 <h2>Rapfi WASM 測定ページ（Phase 3検証用）</h2>
-<p>決まった3つの場面（序盤・中盤・連珠）を、10万／50万／200万通り調べて測ります。
-「全測定を実行」を押して、終わるまで画面を閉じずにお待ちください（数分かかる場合があります）。
-途中で止めたい場合は「中断」を押してください。そのときいちばん良さそうだった手を記録します。</p>
-<p id="status">エンジン読み込み中…（初回は約40MBの読み込みがあります）</p>
+<p>固定3局面（序盤・中盤・連珠）を10万／50万／200万局面で探索する。
+「全測定を実行」を押して、終わるまで画面を閉じずに待つ（数分かかる場合がある）。
+途中で止めたい場合は「中断」を押す。直近の読み筋の先頭手を暫定最善手として記録する。</p>
+<p id="status">エンジン読み込み中…（初回は約40MBの読み込みがある）</p>
 <button id="run" disabled>全測定を実行</button>
 <button id="stop" disabled>中断</button>
-<table id="tbl"><tr><th>場面</th><th>調べる上限</th><th>時間(ms)</th><th>置いた手</th><th>詳細</th></tr></table>
-<h3>結果（コピーして送ってください）</h3>
+<table id="tbl"><tr><th>局面</th><th>局面数上限</th><th>時間(ms)</th><th>着手</th><th>詳細</th></tr></table>
+<h3>結果（コピーして送る）</h3>
 <textarea id="out" readonly></textarea>
 <button id="copy">結果をコピー</button>
 <script>
@@ -41,7 +41,7 @@ function startWorker(){
     if (d.type === 'ready'){ $('status').textContent = '準備完了（初期化 ' + d.initMs + 'ms）'; $('run').disabled = false; }
     else if (d.type === 'progress'){
       if (d.line.startsWith('INFO BESTLINE')) lastBest = d.line.split(' ')[2] || '';
-      $('status').textContent = '調べています：' + (current ? current.name + ' ' + current.nodes : '') + ' / ' + d.line;
+      $('status').textContent = '探索中: ' + (current ? current.name + ' ' + current.nodes : '') + ' / ' + d.line;
     }
     else if (d.type === 'result'){
       results.push({pos: current.name, nodes: current.nodes, wallMs: d.wallMs, move: d.move,
@@ -68,7 +68,7 @@ function finish(note){
 function next(){
   if (!queue.length){ finish('測定完了'); return; }
   current = queue.shift(); lastBest = '';
-  $('status').textContent = '調べています：' + current.name + ' ' + current.nodes;
+  $('status').textContent = '探索中: ' + current.name + ' ' + current.nodes;
   worker.postMessage({type:'run', id: current.name+'_'+current.nodes, ...current});
 }
 $('run').onclick = () => {
@@ -83,9 +83,9 @@ $('stop').onclick = () => {
   if (current) results.push({pos: current.name, nodes: current.nodes, wallMs: 'interrupted',
     move: provisional + ' (provisional from last PV)', speed:'', eval:'', depth:'', memMB:null});
   addRow(current ? current.name : '', current ? current.nodes : '', '中断',
-         provisional + '（途中で打ち切り）', '');
+         provisional + '（暫定）', '');
   queue = []; current = null;
-  finish('中断しました。記録したのは、そのときいちばん良さそうだった手です。AIを準備し直します。');
+  finish('中断した。暫定最善手は直近の読み筋の先頭手。エンジンを再読み込みする。');
   startWorker();
 };
 $('copy').onclick = () => { $('out').select(); document.execCommand('copy'); };

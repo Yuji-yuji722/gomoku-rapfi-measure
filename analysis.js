@@ -86,36 +86,36 @@
   // as a logistic transform of eval; it is not a measured win probability.
   // Boundaries are loss thresholds on that eval scale, checked on tactical positions.
   const BOUNDARIES=[ // [maxLoss, grade]
-    [40,'良い手'],[120,'普通の手'],[300,'あまり良くない手'],[700,'悪い手'],[Infinity,'負けにつながる手']];
+    [40,'好手'],[120,'普通'],[300,'疑問手'],[700,'悪手'],[Infinity,'敗着']];
   function gradeMove(o){
     // o: {actualMove,bestMove,bestEval,actualEval,nodesUsed,nodeBudget}
     const {actualMove,bestMove,bestEval,actualEval}=o;
     const isBestMove=actualMove&&bestMove&&actualMove.x===bestMove.x&&actualMove.y===bestMove.y;
     if(!bestEval||!actualEval){
-      if(isBestMove) return {grade:'いちばん良い手',loss:0,reason:'AIがいちばん良いと考える手と同じです',provisional:false,status:statusOf(actualEval),bestStatus:statusOf(bestEval)};
-      return {grade:'まだ分かりません',loss:null,status:'undetermined',provisional:true};
+      if(isBestMove) return {grade:'最善手',loss:0,reason:'エンジンの最善手と一致（評価値なし）',provisional:false,status:statusOf(actualEval),bestStatus:statusOf(bestEval)};
+      return {grade:'未確定',loss:null,status:'undetermined',provisional:true};
     }
     const loss=score(bestEval)-score(actualEval);
     const isBest=actualMove&&bestMove&&actualMove.x===bestMove.x&&actualMove.y===bestMove.y;
     let grade, reason='';
-    if(isBest){ grade='いちばん良い手'; }
+    if(isBest){ grade='最善手'; }
     else if(bestEval.kind==='mate'&&actualEval.kind==='mate'){
       const delay=actualEval.plies-bestEval.plies;
-      grade=delay<=2?'良い手':delay<=10?'普通の手':'あまり良くない手';
-      reason='必ず勝てる流れは保てています（勝ちが'+delay+'手遅くなります）';
+      grade=delay<=2?'好手':delay<=10?'普通':'疑問手';
+      reason='必勝は維持（'+delay+'手遅れ）';
     } else if(bestEval.kind==='mate'&&actualEval.kind!=='mate'){
-      grade=(actualEval.kind==='eval'&&actualEval.value>=300)?'悪い手':'負けにつながる手';
-      reason='必ず勝てる流れを逃しました';
+      grade=(actualEval.kind==='eval'&&actualEval.value>=300)?'悪手':'敗着';
+      reason='必勝を逃した';
     } else if(bestEval.kind==='eval'&&actualEval.kind==='mated'){
-      grade=(bestEval.kind==='eval'&&bestEval.value<=-700)?'悪い手':'負けにつながる手';
-      reason='このあと必ず負ける流れに入りました';
+      grade=(bestEval.kind==='eval'&&bestEval.value<=-700)?'悪手':'敗着';
+      reason='敗勢に入った';
     } else if(bestEval.kind==='mated'&&actualEval.kind==='mated'){
       const sooner=bestEval.plies-actualEval.plies;
-      grade=sooner>10?'あまり良くない手':'普通の手';
-      reason='もともと必ず負ける流れでした';
+      grade=sooner>10?'疑問手':'普通';
+      reason='もともと敗勢';
     } else {
       grade=BOUNDARIES.find(([max])=>loss<=max)[1];
-      if(loss<=0) grade='良い手'; // search variance: not the engine's best move
+      if(loss<=0) grade='好手'; // search variance: not the engine's best move
     }
     const provisional = !!(o.nodeBudget&&o.nodesUsed!=null&&
       o.nodesUsed<o.nodeBudget*0.5&&bestEval.kind==='eval'&&actualEval.kind==='eval');
@@ -130,10 +130,10 @@
   const ENGINE_VERSION='rapfi-1387d11-mix9svq-1';
   // 5.6: mate distance is an upper bound ("within n plies"), not exact.
   function evalText(ev){
-    if(!ev) return '分かりません';
-    if(ev.kind==='mate') return '+M'+ev.plies+'（'+ev.plies+'手以内に必ず勝てます）';
-    if(ev.kind==='mated') return '-M'+ev.plies+'（'+ev.plies+'手以内に必ず負けます）';
-    return (ev.value>0?'+':'')+ev.value+'（AIの見立てです）';
+    if(!ev) return '未確定';
+    if(ev.kind==='mate') return '+M'+ev.plies+'（'+ev.plies+'手以内に必ず勝てる）';
+    if(ev.kind==='mated') return '-M'+ev.plies+'（'+ev.plies+'手以内に必ず負ける）';
+    return (ev.value>0?'+':'')+ev.value+'（推定）';
   }
   // 5.5: merge equal-budget re-search results over MultiPV candidates.
   // researched: [{move,eval,depth,pv}] with eval from mover perspective.

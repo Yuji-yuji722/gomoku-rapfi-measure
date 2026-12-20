@@ -25,27 +25,27 @@
     return null;
   }
   function applyMove(s,x,y){
-    if(!actorToPlace(s)) return {ok:false,reason:'いまは置けません'};
+    if(!actorToPlace(s)) return {ok:false,reason:'いまは着手できない'};
     const board=Rules.boardFromMoves(s.moves), color=turnColor(s);
     const ev=Rules.evaluateMove(board,x,y,color,s.rule);
-    if(!ev.legal) return {ok:false,reason:ev.forbidden?('ここは黒が置いてはいけない場所です（'+({'三三':'あと1手で4つ並ぶ形が2つ同時にできます','四四':'あと1手で5つ並ぶ形が2つ同時にできます','長連':'6つ以上並んでしまいます'}[ev.reason]||ev.reason)+'）'):ev.reason,forbidden:ev.forbidden};
+    if(!ev.legal) return {ok:false,reason:ev.forbidden?('禁手（'+ev.reason+'）'):ev.reason,forbidden:ev.forbidden};
     s.moves.push({x,y});
     if(s.phase==='swap3'&&s.moves.length===3) s.phase='swapChoice1';
     else if(s.phase==='swapAdd2'&&s.moves.length===5) s.phase='swapChoice2';
     else if(s.phase==='play'){
-      if(ev.win){ s.phase='finished'; s.winner=color; s.winReason=(color===Rules.BLACK?'黒':'白')+'が5つ並べました'; }
+      if(ev.win){ s.phase='finished'; s.winner=color; s.winReason=color===Rules.BLACK?'黒の五連':'白の五連'; }
       else if(s.moves.length===Rules.N*Rules.N){ s.phase='finished'; s.winner=0; s.winReason='引き分け'; }
     }
     return {ok:true,win:ev.win};
   }
   // choice: 'black'|'white'|'add2' (add2 only in swapChoice1). Chooser takes that colour.
   function applyChoice(s,choice){
-    const actor=actorToChoose(s); if(!actor) return {ok:false,reason:'いまは選択できません'};
+    const actor=actorToChoose(s); if(!actor) return {ok:false,reason:'いまは選択できない'};
     if(choice==='add2'){
-      if(s.phase!=='swapChoice1') return {ok:false,reason:'追加の2手は置けません'};
+      if(s.phase!=='swapChoice1') return {ok:false,reason:'追加の2手は置けない'};
       s.phase='swapAdd2'; return {ok:true};
     }
-    if(choice!=='black'&&choice!=='white') return {ok:false,reason:'その選択はできません'};
+    if(choice!=='black'&&choice!=='white') return {ok:false,reason:'不正な選択'};
     const other=actor==='A'?'B':'A';
     s.blackPlayer = choice==='black'?actor:other;
     s.whitePlayer = choice==='white'?actor:other;
@@ -53,8 +53,8 @@
     return {ok:true};
   }
   function undo(s){
-    if(s.phase!=='play'&&s.phase!=='finished') return {ok:false,reason:'始め方の途中は待ったできません'};
-    if(s.moves.length-(s.swapResolvedAt||0) < 1) return {ok:false,reason:'戻せる手がありません'};
+    if(s.phase!=='play'&&s.phase!=='finished') return {ok:false,reason:'開局手順中は待ったできない'};
+    if(s.moves.length-(s.swapResolvedAt||0) < 1) return {ok:false,reason:'戻せる手がない'};
     let remove=0;
     if(s.mode==='ai'){ // remove until it is the human's (A) turn again, at least 1 ply
       do { s.moves.pop(); remove++; }
@@ -73,7 +73,7 @@
       const loserColor = actor===s.blackPlayer?Rules.BLACK:Rules.WHITE;
       s.winner = loserColor===Rules.BLACK?Rules.WHITE:Rules.BLACK;
     }
-    s.phase='finished'; s.winReason='負けを認めました'; return {ok:true};
+    s.phase='finished'; s.winReason='投了'; return {ok:true};
   }
   function formatKifu(s){
     const head=['# gomoku-renju kifu v1','# rule: '+s.rule,'# opening: '+s.opening,
@@ -88,7 +88,7 @@
       const line=raw.trim(); if(!line) continue;
       if(line.startsWith('#')){ const m=/^#\s*(\w+):\s*(\S*)$/.exec(line); if(m) meta[m[1]]=m[2]; continue; }
       const parts=line.split(/\s+/); const c=Rules.parseCoord(parts[parts.length-1]);
-      if(!c) return {ok:false,reason:'読み取れない行があります：'+line};
+      if(!c) return {ok:false,reason:'読めない行がある: '+line};
       coords.push(c);
     }
     const s=newGame({rule:meta.rule==='renju'?'renju':'freestyle', mode:meta.mode==='hh'?'hh':'ai',
@@ -109,7 +109,7 @@
         }
       }
       const r=applyMove(s,coords[i].x,coords[i].y);
-      if(!r.ok) return {ok:false,reason:(i+1)+'手目がルールに合いません：'+r.reason};
+      if(!r.ok) return {ok:false,reason:(i+1)+'手目が不正: '+r.reason};
     }
     if(s.phase==='swapChoice1'||s.phase==='swapChoice2'){
       if(meta.blackPlayer){ const actor=actorToChoose(s); applyChoice(s, meta.blackPlayer===actor?'black':'white'); }

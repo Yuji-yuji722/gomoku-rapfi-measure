@@ -93,7 +93,7 @@
   }
   // Evaluate a move before placing. rule: 'freestyle'|'renju'
   function evaluateMove(board,x,y,color,rule){
-    if(!inB(x,y)||board[y][x]!==EMPTY) return {legal:false,win:false,forbidden:false,reason:'ここには置けません'};
+    if(!inB(x,y)||board[y][x]!==EMPTY) return {legal:false,win:false,forbidden:false,reason:'着手できません'};
     if(rule==='renju'&&color===BLACK){
       const f=forbiddenInfo(board,x,y);
       if(f.forbidden) return {legal:false,win:false,forbidden:true,reason:f.reason};
