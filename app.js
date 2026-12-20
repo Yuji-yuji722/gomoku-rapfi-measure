@@ -34,9 +34,9 @@ function engineSearch(nodes){
     worker.postMessage({type:'search',id:pending.id,rule:state.rule==='renju'?4:0,nodes,own,opp});
   });
 }
-function startThinkUI(){ thinkStart=Date.now(); $('interrupt').style.display='';
+function startThinkUI(){ thinkStart=Date.now(); $('interrupt').style.visibility='visible';
   clearInterval(thinkTimer); thinkTimer=setInterval(renderStatus,500); renderStatus(); }
-function stopThinkUI(){ $('interrupt').style.display='none'; clearInterval(thinkTimer); }
+function stopThinkUI(){ $('interrupt').style.visibility='hidden'; clearInterval(thinkTimer); }
 $('interrupt').onclick=()=>{
   if(!pending) return;
   const p=pending; pending=null; stopThinkUI();
