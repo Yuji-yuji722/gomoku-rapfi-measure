@@ -265,7 +265,10 @@ function statusText(){
       (quiz.answered?'（答え合わせ済み）':'');
   }
   if(!workerReady&&state.mode!=='hh') return 'エンジン読み込み中…（初回は約40MBの読み込みがある）';
-  if(pending){ let s=(state.mode==='aivai'?
+  // Only play searches are "AI考え中". Realtime/analysis pending must not
+  // show it: thinkStart is 0 in human-human mode, which printed epoch
+  // seconds and the play budget during realtime analysis.
+  if(pending&&pending.kind==='play'){ let s=(state.mode==='aivai'?
       ((pending.color===Rules.WHITE?'白':'黒')+'のコンピュータ考え中… '):'AI考え中… ')+
       Math.round((Date.now()-thinkStart)/1000)+'秒（予算'+(pending.budget||playBudget()).toLocaleString()+'局面）';
     if(thinkInfo){ const p=[];
@@ -578,17 +581,24 @@ async function extendRealtimePv(){
       maxPlies:Math.max((rt.eval.plies||0)+2,rt.pv.length+30),
       isWin:p=>pvEndsInWin(base,p),
       searchBest:async cur=>{
+        // Cancelling the main search reloads the worker; a search posted
+        // before it is ready is dropped by the worker and would hang the
+        // extension forever with the truncated PV on screen. Wait first.
+        while(!workerReady){
+          if(!rt||rt.key!==key||rtPaused) return null;
+          await new Promise(r=>setTimeout(r,100));
+        }
         if(!rt||rt.key!==key||rtPaused) return null;
         rt.pv=cur; draw(); syncRealtimeUI();
         const moves=state.moves.slice(0,base).concat(cur);
         const promise=engineAnalyzeMoves(moves,100000,'realtime');
-        if(pending){ pending.rtKey=key; pending.rtPvIdx=1; } // not best-line progress
+        if(pending){ pending.rtKey=key; pending.rtPvIdx=1; pending.rtExtend=true; } // extension search: its progress must not overwrite the displayed PV/eval
         const r=await promise;
         if(r.interrupted||!rt||rt.key!==key) return null;
         return Analysis.parseSearch(r.lines||[]).bestMove;
       }});
     if(!rt||rt.key!==key) return;
-    rt.pv=extended; rt.extendedSig=sig;
+    rt.pv=extended; rt.extendedSig=(pvEndsInWin(base,extended)||!rtPaused)?sig:null;
     rt.extendNote=pvEndsInWin(base,extended)?
       '読み筋を最後まで調べた（'+extended.length+'手）':
       '読み筋の続きを調べ切れなかった（'+extended.length+'手まで）';
@@ -640,6 +650,7 @@ function maybeRealtime(){
   const key=currentRtKey();
   if(rt&&rt.key===key){
     if(!rt.done&&!rt.started&&!rtPaused) startRealtimeSearch();
+    else if(rt.done&&!rtPaused) extendRealtimePv(); // retry after worker reload
     syncRealtimeUI(); return;
   }
   // position or budget changed: drop the old result, analyse the new one
@@ -652,6 +663,10 @@ function maybeRealtime(){
 }
 function onRealtimeProgress(line){
   if(!rt||!pending||pending.rtKey!==rt.key) return;
+  // Extension searches report the continuation position, not this one:
+  // their BESTLINE/EVAL would replace the displayed line (e.g. -M22 with
+  // only the continuation's 11 stones) and must be ignored entirely.
+  if(pending.rtExtend||rt.extending) return;
   let m=/^INFO PV (\d+)$/.exec(line);
   if(m){ pending.rtPvIdx=+m[1]; return; }
   // MultiPV blocks: only block 0 is the best line; other blocks would
@@ -671,9 +686,11 @@ function onRealtimeProgress(line){
   m=/^INFO DEPTH (\d+)/.exec(line); if(m) rt.depth=+m[1];
   m=/^INFO TOTALNODES (\d+)/.exec(line); if(m) rt.nodes=+m[1];
   draw(); syncRealtimeUI();
-  // 制限なし never completes, so a proven mate would stay truncated:
-  // stop the open-ended search and extend the line to the win instead.
-  if(Realtime.isUnlimited(rt.budgetValue)&&!rt.extending&&
+  // A proven mate with a truncated PV (e.g. -M22 but only 11 stones)
+  // must not stay on screen while the search runs on: stop the search
+  // and extend the line to the five completion instead. This applies
+  // to every budget, not only 制限なし (which never completes).
+  if(!rt.extending&&rt.pv&&rt.pv.length&&
      Realtime.matePvIncomplete(rt.eval,rt.pv,pvEndsInWin(rt.movesLen,rt.pv))&&
      rt.extendedSig!==rt.pv.map(m=>m.x+','+m.y).join(';')){
     cancelRealtimeSearch();
