@@ -85,8 +85,12 @@
   // Eval scale: Rapfi valueToWinRate uses ScalingFactor (default 200, eval.cpp)
   // as a logistic transform of eval; it is not a measured win probability.
   // Boundaries are loss thresholds on that eval scale, checked on tactical positions.
+  // 敗着 definition (user, 2026-12-20): only a move after which the
+  // opponent's win becomes proven (actualEval is mated) when it was not
+  // proven before the move (bestEval is not mated). A large eval loss
+  // without a proven opponent win is 悪手, however large.
   const BOUNDARIES=[ // [maxLoss, grade]
-    [40,'好手'],[120,'普通'],[300,'疑問手'],[700,'悪手'],[Infinity,'敗着']];
+    [40,'好手'],[120,'普通'],[300,'疑問手'],[Infinity,'悪手']];
   function gradeMove(o){
     // o: {actualMove,bestMove,bestEval,actualEval,nodesUsed,nodeBudget}
     const {actualMove,bestMove,bestEval,actualEval}=o;
@@ -103,12 +107,15 @@
       const delay=actualEval.plies-bestEval.plies;
       grade=delay<=2?'好手':delay<=10?'普通':'疑問手';
       reason='必勝は維持（'+delay+'手遅れ）';
+    } else if(actualEval.kind==='mated'&&bestEval.kind!=='mated'){
+      // opponent's win was not proven before, is proven after: 敗着.
+      // Includes throwing away own proven mate into a proven loss.
+      grade='敗着';
+      reason=bestEval.kind==='mate'?'必勝を逃して、相手の勝ちが読み切れるようになった'
+        :'相手の勝ちが読み切れるようになった';
     } else if(bestEval.kind==='mate'&&actualEval.kind!=='mate'){
-      grade=(actualEval.kind==='eval'&&actualEval.value>=300)?'悪手':'敗着';
+      grade='悪手'; // missed own mate, but no proven opponent win
       reason='必勝を逃した';
-    } else if(bestEval.kind==='eval'&&actualEval.kind==='mated'){
-      grade=(bestEval.kind==='eval'&&bestEval.value<=-700)?'悪手':'敗着';
-      reason='敗勢に入った';
     } else if(bestEval.kind==='mated'&&actualEval.kind==='mated'){
       const sooner=bestEval.plies-actualEval.plies;
       grade=sooner>10?'疑問手':'普通';

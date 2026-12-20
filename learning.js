@@ -10,6 +10,18 @@
 
   const MISTAKE_GRADES=['疑問手','悪手','敗着'];
   const isMistakeGrade=g=>MISTAKE_GRADES.includes(g);
+  // Grade under the current definition (敗着 only when the opponent's win
+  // became proven). Recompute from stored evals when available; legacy
+  // entries recorded before 2026-12-20 have no actualEval, so a stored
+  // 敗着 there cannot be confirmed under the new definition and counts
+  // as 悪手 until the game is analysed again.
+  function effectiveGrade(e){
+    if(e.bestEval&&e.actualEval)
+      return Analysis.gradeMove({actualMove:e.actualMove,bestMove:e.bestMove,
+        bestEval:e.bestEval,actualEval:e.actualEval}).grade;
+    if(e.grade==='敗着'&&!e.actualEval) return '悪手';
+    return e.grade;
+  }
   const same=(a,b)=>!!a&&!!b&&a.x===b.x&&a.y===b.y;
 
   // Phase by move number (1-based). Taraguchi opening moves are excluded
@@ -122,12 +134,13 @@
       for(const e of g.entries){
         if(!e.isHuman) continue;
         gMoves++; moveCount++;
-        gradeCounts[e.grade]=(gradeCounts[e.grade]||0)+1;
+        const grade=effectiveGrade(e);
+        gradeCounts[grade]=(gradeCounts[grade]||0)+1;
         const ph=phaseOf(e.i);
         phaseMoves[ph]=(phaseMoves[ph]||0)+1;
         if(e.loss!=null&&isFinite(e.loss)){ lossSum+=Math.max(0,e.loss); lossCount++;
           gLoss+=Math.max(0,e.loss); gLossN++; }
-        if(isMistakeGrade(e.grade)){
+        if(isMistakeGrade(grade)){
           gMistakes++; mistakeCount++;
           phaseMistakes[ph]=(phaseMistakes[ph]||0)+1;
           if(e.type) typeCounts[e.type]=(typeCounts[e.type]||0)+1;
@@ -149,12 +162,13 @@
   function problemsOfType(games,type){
     const out=[];
     for(const g of games||[]) for(const e of g.entries){
-      if(!e.isHuman||!isMistakeGrade(e.grade)) continue;
+      const grade=effectiveGrade(e);
+      if(!e.isHuman||!isMistakeGrade(grade)) continue;
       if(type&&e.type!==type) continue;
       out.push({rule:g.rule,moves:g.moves.slice(0,e.i),
         actualMove:e.actualMove||g.moves[e.i],bestMove:e.bestMove||null,
-        bestEval:e.bestEval||null,candidates:null,grade:e.grade,
-        label:'過去の対局 '+(e.i+1)+'手目の前（'+e.grade+'）'});
+        bestEval:e.bestEval||null,candidates:null,grade,
+        label:'過去の対局 '+(e.i+1)+'手目の前（'+grade+'）'});
     }
     return out;
   }
@@ -179,7 +193,7 @@
     return s;
   }
 
-  const api={MISTAKE_GRADES,isMistakeGrade,phaseOf,classifyMistake,
+  const api={MISTAKE_GRADES,isMistakeGrade,effectiveGrade,phaseOf,classifyMistake,
     makePracticeState,makePracticeFromPosition,makeSavedPosition,
     serializeSaved,deserializeSaved,serializeGames,deserializeGames,upsertGame,
     aggregateWeakness,problemsOfType,judgeAnswer,updateScore,SAVED_MAX,GAMES_MAX};

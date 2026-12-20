@@ -711,6 +711,7 @@ function recordAnalysedGame(){
   const entries=graded.map(([i,g])=>({i,grade:g.grade,loss:g.loss,
     isHuman:isHumanMove(i),actualMove:state.moves[i],
     bestMove:g.before.search.bestMove,bestEval:g.before.search.bestEval,
+    actualEval:g.actualEval,
     type:Learning.isMistakeGrade(g.grade)?Learning.classifyMistake({
       rule:state.rule,moves:state.moves.slice(0,i),moveIndex:i,
       actualMove:state.moves[i],bestMove:g.before.search.bestMove,

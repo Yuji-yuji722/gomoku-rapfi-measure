@@ -271,7 +271,8 @@
         :'、差 '+(o.loss==null?'未確定':o.loss))+
       (o.depth!=null?'、深さ'+o.depth:'')+
       (o.budget?'、解析局面数'+(o.budget/10000)+'万':'')+'。');
-    if(o.reason&&o.reason!=='必勝を逃した'&&o.reason!=='敗勢に入った')
+    if(o.reason&&o.reason!=='必勝を逃した'&&o.reason!=='敗勢に入った'&&
+       o.reason.indexOf('相手の勝ちが読み切れるようになった')<0)
       advanced.push(o.reason+'。');
     else if(isBest) advanced.push('最善手と一致。');
     else if(o.loss!=null&&!bestMate&&!actualMate&&!actualMated)

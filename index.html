@@ -123,7 +123,7 @@ select,button{min-height:46px}
 <div id="quizInfo" class="learnBox"></div>
 <div id="learnScore" class="note"></div>
 <div id="learnWeak" class="learnBox"></div>
-<p class="note">評価値は手番側から見た値で、プラスが手番側に有利。+M○は○手以内に必ず勝てる、-M○は○手以内に必ず負ける。他の候補の評価は探索の深さが候補ごとに異なるため目安。「この手のみ」では他の候補を再探索して比べ直す。分析結果はこのブラウザに保存され、再読み込み後も復元される。それ以外は評価関数による推定で、勝率ではない。</p>
+<p class="note">評価値は手番側から見た値で、プラスが手番側に有利。+M○は○手以内に必ず勝てる、-M○は○手以内に必ず負ける。他の候補の評価は探索の深さが候補ごとに異なるため目安。「この手のみ」では他の候補を再探索して比べ直す。分析結果はこのブラウザに保存され、再読み込み後も復元される。それ以外は評価関数による推定で、勝率ではない。敗着は、その手を指す前は相手の勝ちが読み切れておらず、指したことで相手の勝ちが読み切れるようになった手だけを指す。評価が大きく下がっても、相手の勝ちが読み切れていなければ悪手になる。</p>
 </div></div>
 <div class="controls" style="margin-top:8px">
 <button id="export">棋譜を書き出す</button>
@@ -134,9 +134,9 @@ select,button{min-height:46px}
 <p class="note">通常対局のAIの探索局面数は上の「対局の探索局面数」で対局の途中でも自由に変えられる（初期値200万。考え中に変えた場合は次のAIの手から使う。中断も可能）。公式開局（五珠交代打ち）のAIの探索局面数は「開局の探索局面数」で自由に変えられる（初期値200万。候補10か所の評価と選択では、合計が設定値ほどになるよう分けて使う）。公式開局の手は分析の対象外。AIはブラウザ内で計算し、盤面をサーバーへ送らない。エンジン：Rapfi（GPL-3.0-or-later）、評価ネットワーク：CC0。詳細はリポジトリのREADMEを見る。</p>
 <script src="rules.js?v=2"></script>
 <script src="game.js?v=4"></script>
-<script src="analysis.js?v=6"></script>
-<script src="explain.js?v=2"></script>
+<script src="analysis.js?v=7"></script>
+<script src="explain.js?v=3"></script>
 <script src="boardview.js?v=3"></script>
-<script src="learning.js?v=1"></script>
-<script src="app.js?v=17"></script>
+<script src="learning.js?v=2"></script>
+<script src="app.js?v=18"></script>
 </body></html>
