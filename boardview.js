@@ -15,6 +15,20 @@ const BoardView = (() => {
   function startReplay(base, moves) {
     return { base, moves, idx: moves.length ? 1 : 0 };
   }
-  return { displayedMoves, startReplay };
+  // Board geometry: padding wide enough that two-digit row numbers
+  // (10-15) and column letters fit fully inside the board frame.
+  function geometry(size) {
+    const pad = size * 0.068;
+    const step = (size - 2 * pad) / 14;
+    const font = step * 0.40;
+    return {
+      pad, step, font,
+      // centre x of the row-number labels (left of the grid)
+      numX: pad - step * 0.58,
+      // baseline y of the column letters (above the grid)
+      letterY: pad - step * 0.35,
+    };
+  }
+  return { displayedMoves, startReplay, geometry };
 })();
 if (typeof module !== 'undefined') module.exports = BoardView;

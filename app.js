@@ -113,14 +113,14 @@ function draw(){
   const cv=$('board'), size=Math.min(window.innerWidth*0.96,560,window.innerWidth<900?window.innerHeight*0.58:560), dpr=window.devicePixelRatio||1;
   cv.style.width=size+'px'; cv.style.height=size+'px'; cv.width=size*dpr; cv.height=size*dpr;
   const ctx=cv.getContext('2d'); ctx.scale(dpr,dpr);
-  const pad=size*0.045, step=(size-2*pad)/14;
+  const geo=BoardView.geometry(size), pad=geo.pad, step=geo.step;
   ctx.fillStyle='#dcb35c'; ctx.fillRect(0,0,size,size);
   ctx.strokeStyle='#333'; ctx.lineWidth=1;
   for(let i=0;i<15;i++){ ctx.beginPath();ctx.moveTo(pad+i*step,pad);ctx.lineTo(pad+i*step,pad+14*step);ctx.stroke();
     ctx.beginPath();ctx.moveTo(pad,pad+i*step);ctx.lineTo(pad+14*step,pad+i*step);ctx.stroke(); }
-  ctx.fillStyle='#333'; ctx.font=(step*0.42)+'px sans-serif'; ctx.textAlign='center';
-  for(let i=0;i<15;i++){ ctx.fillText('abcdefghijklmno'[i],pad+i*step,pad-4);
-    ctx.fillText(String(15-i),pad-step*0.62,pad+i*step+step*0.15); }
+  ctx.fillStyle='#333'; ctx.font=geo.font+'px sans-serif'; ctx.textAlign='center';
+  for(let i=0;i<15;i++){ ctx.fillText('abcdefghijklmno'[i],pad+i*step,geo.letterY);
+    ctx.fillText(String(15-i),geo.numX,pad+i*step+step*0.15); }
   [3,7,11].forEach(x=>[3,7,11].forEach(y=>{ctx.beginPath();ctx.arc(pad+x*step,pad+y*step,step*0.09,0,7);ctx.fill();}));
   // forbidden points (renju, black to move or opening black stone)
   if(!replay&&viewUpTo==null&&state.rule==='renju'&&state.phase!=='finished'&&Game.turnColor(state)===Rules.BLACK){
