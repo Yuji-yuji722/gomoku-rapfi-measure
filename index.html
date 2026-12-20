@@ -12,7 +12,12 @@ button:active{background:#e8e0cc} button:disabled{opacity:.45}
 #status{font-size:16px;margin:8px 0;min-height:1.4em}
 #anaList button{margin:2px;font-size:13px;padding:4px 7px}
 #anaDetail{background:#fff;border:1px solid #ccc;border-radius:6px;padding:8px;font-size:14px;white-space:pre-wrap}
-#kifu{white-space:pre-wrap;background:#fff;border:1px solid #ccc;border-radius:6px;padding:8px;max-height:160px;overflow:auto;font-size:14px}
+.layout{display:flex;gap:16px;align-items:flex-start}
+.boardCol{position:sticky;top:8px;flex:0 0 auto;background:#f5f1e8;padding-bottom:6px;z-index:2}
+.sideCol{flex:1 1 auto;min-width:0}
+@media (max-width:900px){.layout{flex-direction:column}
+.boardCol{top:0;width:100%}}
+h3{margin:10px 0 6px}
 textarea{width:100%;height:90px;font-size:13px}
 .note{font-size:12px;color:#555}
 </style></head><body>
@@ -24,8 +29,15 @@ textarea{width:100%;height:90px;font-size:13px}
 <label>手番 <select id="side"><option value="black">先手（黒／swap2では3手置く側）</option><option value="white">後手（白／swap2では選ぶ側）</option></select></label>
 <button id="new">新規対局</button>
 </div>
+<div class="layout"><div class="boardCol">
 <canvas id="board"></canvas>
 <div class="controls"><button id="viewLatest">最新局面</button></div>
+<div class="controls" id="replayCtl" style="display:none">
+<button id="replayBack">◀ 戻る</button>
+<button id="replayFwd">進む ▶</button>
+<button id="replayExit">再生を終了</button>
+<span id="replayInfo"></span>
+</div>
 <div id="lastSearch" class="note"></div>
 <div id="status">エンジン読み込み中…（初回は約40MBの読み込みがある）</div>
 <div class="controls" id="choice" style="display:none">
@@ -39,8 +51,8 @@ textarea{width:100%;height:90px;font-size:13px}
 <button id="rematch">再戦</button>
 <button id="interrupt" style="display:none">中断</button>
 </div>
-<h3>棋譜</h3><div id="kifu"></div>
-<h3>分析</h3>
+</div><div class="sideCol">
+<h3>棋譜・分析（手を押すと盤がその局面になる）</h3>
 <div class="controls">
 <label>解析局面数 <select id="anaBudget">
 <option value="500000">50万（標準）</option>
@@ -58,13 +70,8 @@ textarea{width:100%;height:90px;font-size:13px}
 <div id="anaProgress" class="note"></div>
 <div id="anaList"></div>
 <div id="anaDetail"></div>
-<div class="controls" id="replayCtl" style="display:none">
-<button id="replayBack">◀ 戻る</button>
-<button id="replayFwd">進む ▶</button>
-<button id="replayExit">再生を終了</button>
-<span id="replayInfo"></span>
-</div>
 <p class="note">評価値は手番側から見た値で、プラスが手番側に有利。+M○は○手以内に必ず勝てる、-M○は○手以内に必ず負ける。他の候補の評価は探索の深さが候補ごとに異なるため目安。「この手のみ」では他の候補を再探索して比べ直す。分析結果はこのブラウザに保存され、再読み込み後も復元される。それ以外は評価関数による推定で、勝率ではない。</p>
+</div></div>
 <div class="controls" style="margin-top:8px">
 <button id="export">棋譜を書き出す</button>
 <button id="import">棋譜を読み込む</button>
@@ -72,9 +79,9 @@ textarea{width:100%;height:90px;font-size:13px}
 <textarea id="kifuText" placeholder="書き出した棋譜がここに表示される。読み込む場合はここに貼り付ける。"></textarea>
 <p class="note">通常対局のAIは200万局面を探索する（中断可能）。AIはブラウザ内で計算し、盤面をサーバーへ送らない。エンジン：Rapfi（GPL-3.0-or-later）、評価ネットワーク：CC0。詳細はリポジトリのREADMEを見る。</p>
 <script src="rules.js?v=2"></script>
-<script src="game.js"></script>
-<script src="analysis.js?v=5"></script>
-<script src="explain.js?v=1"></script>
-<script src="boardview.js?v=1"></script>
-<script src="app.js?v=9"></script>
+<script src="game.js?v=2"></script>
+<script src="analysis.js?v=6"></script>
+<script src="explain.js?v=2"></script>
+<script src="boardview.js?v=2"></script>
+<script src="app.js?v=10"></script>
 </body></html>

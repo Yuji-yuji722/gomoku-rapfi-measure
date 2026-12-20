@@ -28,8 +28,7 @@ function engineSearch(nodes){
   return new Promise(resolve=>{
     const color=Game.turnColor(state);
     const own=[],opp=[];
-    const drawMoves=BoardView.displayedMoves(state.moves,viewUpTo,replay);
-  drawMoves.forEach((m,i)=>{ ((i%2===0?Rules.BLACK:Rules.WHITE)===color?own:opp).push([m.x,m.y]); });
+    state.moves.forEach((m,i)=>{ ((i%2===0?Rules.BLACK:Rules.WHITE)===color?own:opp).push([m.x,m.y]); });
     lastBest=null; thinkInfo=null; pending={id:++searchSeq,resolve,kind:'play'};
     startThinkUI();
     worker.postMessage({type:'search',id:pending.id,rule:state.rule==='renju'?4:0,nodes,own,opp});
@@ -111,7 +110,7 @@ function statusText(){
 }
 function renderStatus(){ $('status').textContent=(statusMsg?statusMsg+'　':'')+statusText(); }
 function draw(){
-  const cv=$('board'), size=Math.min(window.innerWidth*0.96,560), dpr=window.devicePixelRatio||1;
+  const cv=$('board'), size=Math.min(window.innerWidth*0.96,560,window.innerWidth<900?window.innerHeight*0.58:560), dpr=window.devicePixelRatio||1;
   cv.style.width=size+'px'; cv.style.height=size+'px'; cv.width=size*dpr; cv.height=size*dpr;
   const ctx=cv.getContext('2d'); ctx.scale(dpr,dpr);
   const pad=size*0.045, step=(size-2*pad)/14;
@@ -132,7 +131,7 @@ function draw(){
       ctx.beginPath();ctx.moveTo(cx-r,cy-r);ctx.lineTo(cx+r,cy+r);ctx.moveTo(cx+r,cy-r);ctx.lineTo(cx-r,cy+r);ctx.stroke();
     }
   }
-  const drawMoves=replay?state.moves.slice(0,replay.base).concat(replay.moves.slice(0,replay.idx)):state.moves;
+  const drawMoves=BoardView.displayedMoves(state.moves,viewUpTo,replay);
   drawMoves.forEach((m,i)=>{
     const cx=pad+m.x*step, cy=pad+m.y*step, r=step*0.46;
     const g=ctx.createRadialGradient(cx-r*0.3,cy-r*0.3,r*0.1,cx,cy,r);
@@ -153,7 +152,6 @@ function render(){
     (lastSearch.nodes!=null?'、実探索'+lastSearch.nodes.toLocaleString()+'局面':'')+
     (lastSearch.wallMs!=null?'、'+(lastSearch.wallMs/1000).toFixed(1)+'秒':'')+
     (lastSearch.provisional?'、暫定手（中断）':'、探索完了'):'';
-  $('kifu').textContent=state.moves.map((m,i)=>(i+1)+' '+(i%2===0?'黒':'白')+' '+Rules.coordName(m.x,m.y)+((state.provisional||[]).includes(i)?'（暫定手）':'')).join('\n')||'（まだ着手がない）';
   const choose=Game.actorToChoose(state);
   const showChoice=choose&&(state.mode==='hh'||choose==='A');
   $('choice').style.display=showChoice?'':'none';
@@ -333,10 +331,51 @@ function renderAnalysis(){
   det.textContent=lines.join('\n');
   const rb=document.createElement('div');
   const b1=document.createElement('button'); b1.textContent='最善手の読み筋を再生';
-  b1.onclick=()=>startReplay(i,s.bestPv||[]);
+  b1.onclick=async()=>{ const pv=await maybeExtendPv(i,s.bestPv||[],s.bestEval);
+    startReplay(i,pv); };
   const b2=document.createElement('button'); b2.textContent='実際の着手の後の読み筋を再生';
-  b2.onclick=()=>startReplay(i,[m].concat(g.after.search.bestPv||[]));
+  b2.onclick=async()=>{ const pv=await maybeExtendPv(i,[m].concat(g.after.search.bestPv||[]),g.actualEval);
+    startReplay(i,pv); };
   rb.appendChild(b1); rb.appendChild(b2); det.appendChild(rb);
+}
+
+// 5.4: engine PV is truncated; when a mate within N is claimed, extend the
+// line by searching each following position until the win, so replay shows
+// the whole line. Extension searches use a small budget (mate positions
+// stop early); progress is shown in the analysis progress line.
+const pvExtendCache=new Map();
+function pvEndsInWin(base,pv){
+  const moves=state.moves.slice(0,base).concat(pv);
+  if(!moves.length) return false;
+  const last=moves[moves.length-1];
+  const board=Rules.boardFromMoves(moves.slice(0,-1));
+  const color=(moves.length-1)%2===0?Rules.BLACK:Rules.WHITE;
+  return Rules.evaluateMove(board,last.x,last.y,color,state.rule).win;
+}
+async function maybeExtendPv(base,pv,evalObj){
+  if(!evalObj||(evalObj.kind!=='mate'&&evalObj.kind!=='mated')) return pv;
+  if(pvEndsInWin(base,pv)) return pv;
+  const key=base+'|'+pv.map(m=>m.x+','+m.y).join(';');
+  if(pvExtendCache.has(key)) return pvExtendCache.get(key);
+  if(analyzing||pending||!workerReady) return pv;
+  analyzing=true;
+  try{
+    const extended=await Analysis.extendPv({
+      pv, maxPlies:Math.max(evalObj.plies+2,pv.length+30),
+      isWin:p=>pvEndsInWin(base,p),
+      searchBest:async cur=>{
+        $('anaProgress').textContent='読み筋の続きを調べている（'+cur.length+'手目まで）…';
+        const moves=state.moves.slice(0,base).concat(cur);
+        const r=await engineAnalyzeMoves(moves,100000);
+        if(r.interrupted) return null;
+        return Analysis.parseSearch(r.lines||[]).bestMove;
+      }});
+    pvExtendCache.set(key,extended);
+    $('anaProgress').textContent=pvEndsInWin(base,extended)?
+      '読み筋を最後まで調べた（'+extended.length+'手）。':
+      '読み筋の続きを調べ切れなかった（'+extended.length+'手まで）。';
+    return extended;
+  } finally { analyzing=false; }
 }
 function startReplay(base,moves){
   if(!moves.length) return;

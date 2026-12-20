@@ -174,7 +174,20 @@
         typeof e[0]==='string'&&e[1]&&e[1].search));
     }catch(e){ return new Map(); }
   }
-  const api={parseEvalToken,score,negate,statusOf,parseSearch,gradeMove,positionKey,
+  // Extend a truncated PV until isWin(pv) or maxPlies; searchBest(pv)
+  // returns the next move (or null to stop). Pure except for searchBest.
+  async function extendPv(o){
+    const pv=(o.pv||[]).slice();
+    const max=o.maxPlies||80;
+    while(pv.length<max&&!o.isWin(pv)){
+      const next=await o.searchBest(pv.slice());
+      if(!next) break;
+      if(pv.some(m=>m.x===next.x&&m.y===next.y)) break; // occupied guard
+      pv.push(next);
+    }
+    return pv;
+  }
+  const api={parseEvalToken,score,negate,statusOf,parseSearch,gradeMove,positionKey,extendPv,
     BOUNDARIES,ENGINE_VERSION,evalText,mergeResearched,serializeCache,deserializeCache,
     CACHE_MAX_ENTRIES,CACHE_MAX_CHARS};
   if(typeof module!=='undefined'&&module.exports) module.exports=api; else root.Analysis=api;
