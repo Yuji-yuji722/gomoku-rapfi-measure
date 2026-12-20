@@ -13,6 +13,22 @@ function openingBudget(){
   const v=Math.floor(+($('openingBudget')&&$('openingBudget').value));
   return (isFinite(v)&&v>=1000)?v:2000000;
 }
+// 4: computer vs computer — black/white budgets separately changeable
+// anytime (incl. mid-game), default 2M each, persisted; a change during
+// thinking applies from that colour's next move.
+function colorBudget(color){
+  const el=$(color===Rules.BLACK?'blackBudget':'whiteBudget');
+  const v=Math.floor(+(el&&el.value));
+  return (isFinite(v)&&v>=1000)?v:2000000;
+}
+// Auto-play control for aivai. Starts paused on reload/import (never an
+// infinite loop after reload); new game/rematch starts it.
+let aivaiAuto=false, aivaiStep=false;
+function isAIActor(actor){
+  if(!actor||!state) return false;
+  if(state.mode==='aivai') return aivaiAuto||aivaiStep;
+  return state.mode==='ai'&&actor==='B';
+}
 let aiTaraMove=null; // placement chosen during AI decision search (avoid re-search)
 let state=null, worker=null, workerReady=false, searchSeq=0, pending=null, lastBest=null, thinkTimer=null, thinkStart=0;
 let statusMsg='';
@@ -41,7 +57,7 @@ function engineSearch(nodes){
     const color=Game.turnColor(state);
     const own=[],opp=[];
     state.moves.forEach((m,i)=>{ ((i%2===0?Rules.BLACK:Rules.WHITE)===color?own:opp).push([m.x,m.y]); });
-    lastBest=null; thinkInfo=null; pending={id:++searchSeq,resolve,kind:'play',budget:nodes};
+    lastBest=null; thinkInfo=null; pending={id:++searchSeq,resolve,kind:'play',budget:nodes,color};
     startThinkUI();
     worker.postMessage({type:'search',id:pending.id,rule:state.rule==='renju'?4:0,nodes,own,opp});
   });
@@ -100,7 +116,13 @@ function balanceMove(search){
   return firstLegalInRange();
 }
 async function aiTaraguchi(){
-  const budget=openingBudget(), n=state.moves.length+1;
+  const n=state.moves.length+1;
+  // aivai: budget of the colour concerned (candidates=black, choose=white,
+  // otherwise the colour of the next stone); ai mode: opening budget.
+  const budget=state.mode==='aivai'?
+    colorBudget(state.phase==='taraCandidates'?Rules.BLACK:
+      state.phase==='taraChoose'?Rules.WHITE:Game.turnColor(state)):
+    openingBudget();
   if(state.phase==='taraDecide'){
     const search=await openingSearch(state.moves,budget,'開局の判断');
     const ev=search?Analysis.score(search.bestEval):null;
@@ -108,11 +130,11 @@ async function aiTaraguchi(){
     if(ev!=null&&n===5&&ev>=TARA_TEN_EVAL) choice='ten';
     else if(ev!=null&&ev<=TARA_SWAP_EVAL) choice='swap';
     if(choice==='place'&&search) aiTaraMove={at:state.moves.length,move:balanceMove(search)};
-    statusMsg='AIの判断：'+(choice==='ten'?'10題オプションを宣言した':
+    statusMsg=actorName(state.tara.decider)+'の判断：'+(choice==='ten'?'10題オプションを宣言した':
       choice==='swap'?'スワップした':'自分で置く');
     Game.applyChoice(state,choice);
   } else if(state.phase==='taraCandidates'){
-    statusMsg='AIが黒5の候補10か所を示している';
+    statusMsg=actorName(state.tara.declarer)+'が黒5の候補10か所を示している';
     const pool=[];
     const board=Rules.boardFromMoves(state.moves);
     for(let y=0;y<15;y++)for(let x=0;x<15;x++){
@@ -145,7 +167,7 @@ async function aiTaraguchi(){
       if(state.tara.candidates.length>=10) break;
       Game.applyCandidate(state,p.x,p.y);
     }
-    statusMsg='AIが黒5の候補10か所を示した';
+    statusMsg=actorName(state.tara.declarer)+'が黒5の候補10か所を示した';
   } else if(state.phase==='taraChoose'){
     const per=Math.max(5000,Math.floor(budget/10));
     let best=null,bestScore=-Infinity;
@@ -158,7 +180,7 @@ async function aiTaraguchi(){
     }
     $('anaProgress').textContent='';
     if(best){ Game.applyMove(state,best.x,best.y);
-      statusMsg='AIは候補から'+Rules.coordName(best.x,best.y)+'を選んだ'; }
+      statusMsg=actorName(state.whitePlayer)+'は候補から'+Rules.coordName(best.x,best.y)+'を選んだ'; }
   } else if(state.phase==='taraPlace'){
     let mv=null;
     if(n===1) mv={x:7,y:7};
@@ -177,15 +199,20 @@ async function aiTaraguchi(){
 }
 
 async function maybeAI(){
-  if(!state||state.mode!=='ai'||!workerReady||pending||analyzing) return;
+  if(state&&state.phase==='finished'&&(aivaiAuto||aivaiStep)){
+    aivaiAuto=false; aivaiStep=false; render(); }
+  if(!state||state.mode==='hh'||!workerReady||pending||analyzing) return;
+  if(state.mode==='aivai'&&!aivaiAuto&&!aivaiStep) return;
+  if(state.mode==='aivai'&&aivaiStep&&!aivaiAuto) aivaiStep=false; // one action only
   if(state.opening==='taraguchi'&&state.phase.startsWith('tara')){
     const actor=Game.actorToPlace(state)||Game.actorToChoose(state);
-    if(actor==='B'){ await aiTaraguchi(); return; }
+    if(isAIActor(actor)||state.mode==='aivai'){ await aiTaraguchi(); return; }
     return;
   }
   const place=Game.actorToPlace(state), choose=Game.actorToChoose(state);
-  if(place==='B'){
-    const nodes=(state.phase==='play')?playBudget():CHOICE_NODES;
+  if(isAIActor(place)||(state.mode==='aivai'&&place)){
+    const nodes=state.mode==='aivai'?colorBudget(Game.turnColor(state)):
+      (state.phase==='play')?playBudget():CHOICE_NODES;
     const r=await engineSearch(nodes);
     const m=/(\d+),(\d+)/.exec(r.move||'');
     const mv=m?{x:+m[1],y:+m[2]}:firstLegal();
@@ -196,26 +223,35 @@ async function maybeAI(){
         const msg=(r.lines||[]).filter(l=>l.startsWith('MESSAGE Speed')).pop()||'';
         const nm=/Node (\d+)K/.exec(msg);
         lastSearch={move:Rules.coordName(placed.x,placed.y),budget:nodes,
+          color:idx%2===0?Rules.BLACK:Rules.WHITE,
           nodes:r.nodes!=null?r.nodes:(nm?+nm[1]*1000:null),wallMs:r.wallMs,
           eval:parseEval(r.evalLine),provisional:!!r.interrupted};
         if(r.interrupted){ state.provisional=(state.provisional||[]).concat([idx]);
-          statusMsg='AIは考えを中断し、暫定手 '+lastSearch.move+' を指した（探索完了前の手）'; }
+          statusMsg=(state.mode==='aivai'?(lastSearch.color===Rules.BLACK?'黒':'白')+'のコンピュータ':'AI')+
+            'は考えを中断し、暫定手 '+lastSearch.move+' を指した（探索完了前の手）'; }
         else if(state.phase==='play') statusMsg='';
       } }
     save(); render(); maybeAI();
-  } else if(choose==='B'){
+  } else if(isAIActor(choose)||(state.mode==='aivai'&&choose)){
     // Evaluate position for side to move (white). Choose colour by eval; add2 if balanced (choice1).
-    const r=await engineSearch(CHOICE_NODES);
+    // aivai: chooser's provisional colour budget (A=black side, B=white side).
+    const r=await engineSearch(state.mode==='aivai'?
+      colorBudget(choose==='A'?Rules.BLACK:Rules.WHITE):CHOICE_NODES);
     const ev=parseEval(r.evalLine); // positive = white (side to move) is better
     let choice;
     if(state.phase==='swapChoice1'&&Math.abs(ev)<=150) choice='add2';
     else choice=ev>0?'white':'black';
-    statusMsg='AIの選択: '+(choice==='add2'?'2手追加する':choice==='white'?'白を取る':'黒を取る');
+    statusMsg=actorName(choose)+'の選択: '+(choice==='add2'?'2手追加する':choice==='white'?'白を取る':'黒を取る');
     Game.applyChoice(state,choice); save(); render(); maybeAI();
   }
 }
 function actorName(a){
   if(state.mode==='ai') return a==='A'?'あなた':'AI';
+  if(state.mode==='aivai'){
+    if(a===state.blackPlayer) return '黒のコンピュータ';
+    if(a===state.whitePlayer) return '白のコンピュータ';
+    return a===state.proposer?'3手置く側のコンピュータ':'選ぶ側のコンピュータ';
+  }
   return a==='A'?'先手側':'後手側';
 }
 function statusText(){
@@ -225,8 +261,10 @@ function statusText(){
       (p.moves.length%2===0?'黒':'白')+'の手番。最善と思う場所を盤で選ぶ'+
       (quiz.answered?'（答え合わせ済み）':'');
   }
-  if(!workerReady&&state.mode==='ai') return 'エンジン読み込み中…（初回は約40MBの読み込みがある）';
-  if(pending){ let s='AI考え中… '+Math.round((Date.now()-thinkStart)/1000)+'秒（予算'+(pending.budget||playBudget()).toLocaleString()+'局面）';
+  if(!workerReady&&state.mode!=='hh') return 'エンジン読み込み中…（初回は約40MBの読み込みがある）';
+  if(pending){ let s=(state.mode==='aivai'?
+      ((pending.color===Rules.WHITE?'白':'黒')+'のコンピュータ考え中… '):'AI考え中… ')+
+      Math.round((Date.now()-thinkStart)/1000)+'秒（予算'+(pending.budget||playBudget()).toLocaleString()+'局面）';
     if(thinkInfo){ const p=[];
       if(thinkInfo.depth!=null) p.push('深さ'+thinkInfo.depth);
       if(thinkInfo.eval!=null){ const mm=/^([+-])M(\d+)$/.exec(thinkInfo.eval);
@@ -255,7 +293,9 @@ function statusText(){
   const c=Game.turnColor(state);
   return (c===Rules.BLACK?'黒':'白')+'の手番（'+actorName(Game.actorToPlace(state))+'）';
 }
-function renderStatus(){ $('status').textContent=(statusMsg?statusMsg+'　':'')+statusText(); }
+function renderStatus(){ $('status').textContent=(statusMsg?statusMsg+'　':'')+statusText()+
+  (state&&state.mode==='aivai'&&!aivaiAuto&&!pending&&state.phase!=='finished'?
+    '（一時停止中。「開始」か「1手進める」で進む）':''); }
 function draw(){
   const cv=$('board'), size=Math.min(window.innerWidth*0.96,560,window.innerWidth<900?window.innerHeight*0.58:560), dpr=window.devicePixelRatio||1;
   cv.style.width=size+'px'; cv.style.height=size+'px'; cv.width=size*dpr; cv.height=size*dpr;
@@ -319,12 +359,22 @@ function draw(){
 function render(){
   if(!state) return;
   draw(); renderStatus();
+  const budgetNote=state.mode==='aivai'?
+    '黒の設定：'+colorBudget(Rules.BLACK).toLocaleString()+'局面、白の設定：'+
+    colorBudget(Rules.WHITE).toLocaleString()+'局面（それぞれ次の手から）':
+    '対局の探索局面数の設定：'+playBudget().toLocaleString()+'局面（次のAIの手から）';
   const ls=$('lastSearch'); if(ls) ls.textContent=lastSearch?
-    '直近のAI探索：'+lastSearch.move+'、予算'+lastSearch.budget.toLocaleString()+'局面'+
+    '直近のAI探索：'+(state.mode==='aivai'&&lastSearch.color!=null?
+      (lastSearch.color===Rules.BLACK?'黒':'白')+' ':'')+lastSearch.move+
+    '、予算'+lastSearch.budget.toLocaleString()+'局面'+
     (lastSearch.nodes!=null?'、実探索'+lastSearch.nodes.toLocaleString()+'局面':'')+
     (lastSearch.wallMs!=null?'、'+(lastSearch.wallMs/1000).toFixed(1)+'秒':'')+
-    (lastSearch.provisional?'、暫定手（中断）':'、探索完了')+'。対局の探索局面数の設定：'+playBudget().toLocaleString()+'局面（次のAIの手から）':
-    '対局の探索局面数の設定：'+playBudget().toLocaleString()+'局面（次のAIの手から）';
+    (lastSearch.provisional?'、暫定手（中断）':'、探索完了')+'。'+budgetNote:
+    budgetNote;
+  const ac=$('aivaiCtl');
+  if(ac){ ac.style.display=state.mode==='aivai'?'':'none';
+    $('aivaiToggle').textContent=aivaiAuto?'一時停止':'開始';
+    $('aivaiStep').disabled=aivaiAuto||!!pending||state.phase==='finished'; }
   const choose=Game.actorToChoose(state);
   const showChoice=choose&&(state.mode==='hh'||choose==='A')&&state.phase!=='taraDecide'&&state.phase!=='taraChoose';
   $('choice').style.display=showChoice?'':'none';
@@ -340,14 +390,35 @@ function newGameFromUI(){
   if($('opening').value!=='free') $('rule').value='renju';
   aiTaraMove=null;
   state=Game.newGame({rule:$('rule').value,opening:$('opening').value,mode:$('mode').value,humanSide:$('side').value});
+  aivaiAuto=state.mode==='aivai'; aivaiStep=false;
   viewUpTo=null; replay=null; anaSelected=null; quiz=null; $('replayCtl').style.display='none';
   statusMsg=''; save(); render(); maybeAI();
 }
 $('new').onclick=newGameFromUI;
 $('rematch').onclick=newGameFromUI;
-$('undo').onclick=()=>{ if(pending||quiz) return; viewUpTo=null; replay=null; $('replayCtl').style.display='none'; const r=Game.undo(state); if(state.provisional) state.provisional=state.provisional.filter(i=>i<state.moves.length);
+// 4: computer vs computer controls. Pause takes effect after the move
+// being thought; step advances exactly one action while paused; stop
+// halts auto-play (interrupting a search places its provisional move).
+if($('aivaiToggle')) $('aivaiToggle').onclick=()=>{
+  if(!state||state.mode!=='aivai') return;
+  aivaiAuto=!aivaiAuto; aivaiStep=false;
+  statusMsg=aivaiAuto?'コンピュータ同士の対局を再開した':
+    (pending?'考え中の手が終わったら一時停止する':'一時停止した');
+  render(); if(aivaiAuto) maybeAI(); };
+if($('aivaiStep')) $('aivaiStep').onclick=()=>{
+  if(!state||state.mode!=='aivai'||aivaiAuto||pending||state.phase==='finished') return;
+  aivaiStep=true; statusMsg=''; render(); maybeAI(); };
+if($('aivaiStop')) $('aivaiStop').onclick=()=>{
+  if(!state||state.mode!=='aivai') return;
+  aivaiAuto=false; aivaiStep=false;
+  statusMsg='コンピュータ同士の対局を止めた。「開始」で再開、「再戦」で最初から';
+  if(pending&&pending.kind==='play') $('interrupt').onclick();
+  render(); };
+$('undo').onclick=()=>{ if(pending||quiz) return; aivaiAuto=false; aivaiStep=false;
+  viewUpTo=null; replay=null; $('replayCtl').style.display='none'; const r=Game.undo(state); if(state.provisional) state.provisional=state.provisional.filter(i=>i<state.moves.length);
   statusMsg=r.ok?'':r.reason; save(); render(); };
 $('resign').onclick=()=>{ if(quiz||state.phase==='finished')return;
+  aivaiAuto=false; aivaiStep=false;
   const actor=state.mode==='ai'?'A':(Game.actorToPlace(state)||Game.actorToChoose(state));
   Game.resign(state,actor); save(); render(); };
 document.querySelectorAll('#choice button').forEach(b=>b.onclick=()=>{
@@ -368,12 +439,22 @@ $('playBudget').onchange=()=>{
 $('openingBudget').onchange=()=>{
   try{ localStorage.setItem('gomoku-opening-budget',String(openingBudget())); }catch(e){}
   $('openingBudget').value=openingBudget(); };
+for(const [id,color,label,key] of [['blackBudget',Rules.BLACK,'黒','gomoku-black-budget'],
+    ['whiteBudget',Rules.WHITE,'白','gomoku-white-budget']]){
+  if($(id)) $(id).onchange=()=>{
+    try{ localStorage.setItem(key,String(colorBudget(color))); }catch(e){}
+    $(id).value=colorBudget(color);
+    statusMsg=label+'の探索局面数を'+colorBudget(color).toLocaleString()+'局面に変えた。'+
+      (pending&&pending.color===color?'考え中の手はそのまま、':'')+label+'の次の手から使う';
+    render(); };
+}
 $('export').onclick=()=>{ $('kifuText').value=Game.formatKifu(state); $('kifuText').select(); };
 $('exportPlain').onclick=()=>{ $('kifuText').value=Game.formatKifuPlain(state); $('kifuText').select();
   statusMsg='座標だけ書き出した（開局の判断やルールは含まれない）'; render(); };
 $('import').onclick=()=>{ const r=Game.parseKifu($('kifuText').value,{rule:$('rule').value,mode:$('mode').value,humanSide:$('side').value});
   if(!r.ok){ statusMsg='読み込み失敗：'+r.reason; render(); return; }
-  state=r.state; viewUpTo=null; replay=null; anaSelected=null; quiz=null; $('replayCtl').style.display='none'; $('rule').value=state.rule; $('opening').value=state.opening;
+  state=r.state; aivaiAuto=false; aivaiStep=false; // imported aivai game starts paused
+  viewUpTo=null; replay=null; anaSelected=null; quiz=null; $('replayCtl').style.display='none'; $('rule').value=state.rule; $('opening').value=state.opening;
   $('mode').value=state.mode; $('side').value=state.humanSide;
   statusMsg='棋譜を読み込んだ（'+(r.format||'形式不明')+'）'; save(); render(); maybeAI(); };
 $('board').addEventListener('click',ev=>{
@@ -386,6 +467,7 @@ $('board').addEventListener('click',ev=>{
   if(typeof quiz!=='undefined'&&quiz){ answerQuiz(x,y); return; }
   if(viewUpTo!=null&&viewUpTo<state.moves.length){ statusMsg='棋譜の途中を表示中。最新局面に戻るには「最新局面」ボタンを押す'; render(); return; }
   const actor=Game.actorToPlace(state); if(!actor) return;
+  if(state.mode==='aivai') return; // both sides are computers
   if(state.mode==='ai'&&actor!=='A') return;
   const r=Game.applyMove(state,x,y);
   statusMsg=r.ok?'':r.reason; save(); render(); if(r.ok) maybeAI();
@@ -691,6 +773,7 @@ function persistGames(){ try{ localStorage.setItem('gomoku-learn-games',
 function persistScore(){ try{ localStorage.setItem('gomoku-quiz-score',
   JSON.stringify(quizScore)); }catch(e){} }
 function isHumanMove(i){
+  if(state.mode==='aivai') return false; // no human moves to aggregate
   if(state.mode!=='ai') return true;
   const player=i%2===0?state.blackPlayer:state.whitePlayer;
   return player==='A';
@@ -730,6 +813,7 @@ function hasOriginal(){
 }
 function startPracticeFromMove(i){
   if(pending||analyzing) return;
+  aivaiAuto=false; aivaiStep=false;
   preserveOriginal();
   state=Learning.makePracticeState(state,i);
   quiz=null; viewUpTo=null; replay=null; anaSelected=null;
@@ -740,6 +824,7 @@ function startPracticeFromMove(i){
 }
 function startPracticeFromSaved(pos){
   if(pending||analyzing) return;
+  aivaiAuto=false; aivaiStep=false;
   preserveOriginal();
   state=Learning.makePracticeFromPosition(pos);
   quiz=null; viewUpTo=null; replay=null; anaSelected=null;
@@ -754,7 +839,8 @@ function restoreOriginal(){
   try{ orig=JSON.parse(localStorage.getItem('gomoku-practice-original')); }catch(e){}
   if(!orig||!orig.moves){ statusMsg='戻せる元の対局がない'; render(); return; }
   try{ localStorage.removeItem('gomoku-practice-original'); }catch(e){}
-  state=orig; quiz=null; viewUpTo=null; replay=null; anaSelected=null;
+  state=orig; aivaiAuto=false; aivaiStep=false;
+  quiz=null; viewUpTo=null; replay=null; anaSelected=null;
   $('replayCtl').style.display='none';
   $('rule').value=state.rule; $('opening').value=state.opening;
   $('mode').value=state.mode; $('side').value=state.humanSide;
@@ -786,6 +872,7 @@ function savePositionAt(prefix){
 }
 function startQuiz(problems){
   if(pending||analyzing) return;
+  aivaiAuto=false; aivaiStep=false;
   const list=(problems||[]).filter(p=>p&&p.moves&&p.moves.length<225);
   if(!list.length){ statusMsg='練習問題がない。分析した悪手や保存した局面から作る'; render(); return; }
   quiz={problems:list,idx:0,answered:false,tap:null,result:null,explLines:[],preparing:false};
@@ -994,6 +1081,11 @@ if($('savedImport')) $('savedImport').onclick=()=>{
     if(isFinite(pb)&&pb>=1000) $('playBudget').value=pb; }catch(e){}
   try{ const ob=+localStorage.getItem('gomoku-opening-budget');
     if(isFinite(ob)&&ob>=1000) $('openingBudget').value=ob; }catch(e){}
+  try{ const bb=+localStorage.getItem('gomoku-black-budget');
+    if(isFinite(bb)&&bb>=1000) $('blackBudget').value=bb; }catch(e){}
+  try{ const wb=+localStorage.getItem('gomoku-white-budget');
+    if(isFinite(wb)&&wb>=1000) $('whiteBudget').value=wb; }catch(e){}
+  aivaiAuto=false; aivaiStep=false; // restored aivai game stays paused
   loadAnaCache(); loadLearning();
   startWorker(); render();
 })();

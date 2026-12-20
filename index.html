@@ -50,10 +50,12 @@ select,button{min-height:46px}
 <div class="controls">
 <label>ルール <select id="rule"><option value="freestyle">禁手なし</option><option value="renju">連珠</option></select></label>
 <label>開局 <select id="opening"><option value="free">自由開局</option><option value="swap2">swap2（連珠）</option><option value="taraguchi">公式開局（五珠交代打ち・連珠）</option></select></label>
-<label>対戦 <select id="mode"><option value="ai">AI対戦</option><option value="hh">人間同士</option></select></label>
+<label>対戦 <select id="mode"><option value="ai">AI対戦</option><option value="hh">人間同士</option><option value="aivai">コンピュータ同士</option></select></label>
 <label>手番 <select id="side"><option value="black">先手（黒／swap2では3手置く側／公式開局では仮先）</option><option value="white">後手（白／swap2では選ぶ側／公式開局では仮後）</option></select></label>
 <label>対局の探索局面数 <input id="playBudget" type="number" value="2000000" min="1000" step="10000" style="font-size:15px;min-height:42px;width:130px;padding:8px;border-radius:8px;border:1px solid #b8a888;background:#fffdf7"></label>
 <label>開局の探索局面数 <input id="openingBudget" type="number" value="2000000" min="1000" step="10000" style="font-size:15px;min-height:42px;width:130px;padding:8px;border-radius:8px;border:1px solid #b8a888;background:#fffdf7"></label>
+<label>黒の探索局面数（コンピュータ同士） <input id="blackBudget" type="number" value="2000000" min="1000" step="10000" style="font-size:15px;min-height:42px;width:130px;padding:8px;border-radius:8px;border:1px solid #b8a888;background:#fffdf7"></label>
+<label>白の探索局面数（コンピュータ同士） <input id="whiteBudget" type="number" value="2000000" min="1000" step="10000" style="font-size:15px;min-height:42px;width:130px;padding:8px;border-radius:8px;border:1px solid #b8a888;background:#fffdf7"></label>
 <button id="new">新規対局</button>
 </div>
 <div class="layout"><div class="boardCol">
@@ -76,6 +78,11 @@ select,button{min-height:46px}
 <button data-tara="place">自分で置く</button>
 <button data-tara="swap">スワップ（相手に置かせる）</button>
 <button data-tara="ten" id="taraTen">10題オプションを宣言</button>
+</div>
+<div class="controls" id="aivaiCtl" style="display:none">
+<button id="aivaiToggle">一時停止</button>
+<button id="aivaiStep">1手進める</button>
+<button id="aivaiStop">止める</button>
 </div>
 <div class="controls">
 <button id="undo">待った</button>
@@ -131,12 +138,12 @@ select,button{min-height:46px}
 <button id="import">棋譜を読み込む</button>
 </div>
 <textarea id="kifuText" placeholder="書き出した棋譜がここに表示される。読み込む場合はここに貼り付ける。h8 i9 j8 のような座標の並び、renju.net形式（h8i9j8）、番号・黒白付き、SGF、数値座標も読み込める。"></textarea>
-<p class="note">通常対局のAIの探索局面数は上の「対局の探索局面数」で対局の途中でも自由に変えられる（初期値200万。考え中に変えた場合は次のAIの手から使う。中断も可能）。公式開局（五珠交代打ち）のAIの探索局面数は「開局の探索局面数」で自由に変えられる（初期値200万。候補10か所の評価と選択では、合計が設定値ほどになるよう分けて使う）。公式開局の手は分析の対象外。AIはブラウザ内で計算し、盤面をサーバーへ送らない。エンジン：Rapfi（GPL-3.0-or-later）、評価ネットワーク：CC0。詳細はリポジトリのREADMEを見る。</p>
+<p class="note">通常対局のAIの探索局面数は上の「対局の探索局面数」で対局の途中でも自由に変えられる（初期値200万。考え中に変えた場合は次のAIの手から使う。中断も可能）。公式開局（五珠交代打ち）のAIの探索局面数は「開局の探索局面数」で自由に変えられる（初期値200万。候補10か所の評価と選択では、合計が設定値ほどになるよう分けて使う）。公式開局の手は分析の対象外。コンピュータ同士では黒と白の探索局面数を別々に変えられ（初期値はどちらも200万。対局の途中でも変えられ、その色の次の手から使う）、一時停止・再開・1手進める・止めるができる。再読み込み後は止まった状態で戻る。AIはブラウザ内で計算し、盤面をサーバーへ送らない。エンジン：Rapfi（GPL-3.0-or-later）、評価ネットワーク：CC0。詳細はリポジトリのREADMEを見る。</p>
 <script src="rules.js?v=2"></script>
-<script src="game.js?v=4"></script>
+<script src="game.js?v=5"></script>
 <script src="analysis.js?v=7"></script>
 <script src="explain.js?v=3"></script>
 <script src="boardview.js?v=3"></script>
 <script src="learning.js?v=2"></script>
-<script src="app.js?v=18"></script>
+<script src="app.js?v=19"></script>
 </body></html>

@@ -2,12 +2,15 @@
 (function (root) {
   'use strict';
   const Rules = (typeof module!=='undefined'&&module.exports) ? require('./rules.js') : root.Rules;
-  // players: 'A' (human / player1), 'B' (AI / player2)
+  // players: 'A' (human / player1), 'B' (AI / player2).
+  // mode 'aivai' (computer vs computer): A starts as black / proposer /
+  // provisional first, B as white; swap decisions may exchange colours.
   function newGame(opts){
     const swap2 = opts.rule==='renju' && opts.opening==='swap2';
     const tara = opts.rule==='renju' && opts.opening==='taraguchi';
-    const proposer = opts.humanSide==='black' ? 'A' : 'B'; // swap2: black side = proposer; taraguchi: provisional first
-    const black = opts.humanSide==='black'?'A':'B', white = black==='A'?'B':'A';
+    const aivai = opts.mode==='aivai';
+    const proposer = aivai ? 'A' : (opts.humanSide==='black' ? 'A' : 'B'); // swap2: black side = proposer; taraguchi: provisional first
+    const black = aivai ? 'A' : (opts.humanSide==='black'?'A':'B'), white = black==='A'?'B':'A';
     return { rule:opts.rule, mode:opts.mode, opening:tara?'taraguchi':(swap2?'swap2':'free'),
       humanSide:opts.humanSide,
       moves:[], phase: tara?'taraPlace':(swap2?'swap3':'play'), proposer, chooser: proposer==='A'?'B':'A',
@@ -277,7 +280,8 @@
     if(!ex.ok) return ex;
     const meta=ex.meta, coords=ex.coords;
     const s=newGame({rule:meta.rule?(meta.rule==='renju'?'renju':'freestyle'):(defaults.rule==='renju'?'renju':'freestyle'),
-      mode:meta.mode?(meta.mode==='hh'?'hh':'ai'):(defaults.mode==='hh'?'hh':'ai'),
+      mode:['hh','aivai'].includes(meta.mode)?meta.mode:
+        (['hh','aivai'].includes(defaults.mode)?defaults.mode:'ai'),
       opening:meta.opening==='swap2'?'swap2':(meta.opening==='taraguchi'?'taraguchi':'free'),
       humanSide:meta.humanSide?(meta.humanSide==='white'?'white':'black'):(defaults.humanSide==='white'?'white':'black')});
     const taraDec={};
