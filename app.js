@@ -198,7 +198,13 @@ $('viewLatest').onclick=()=>{ viewUpTo=null; replay=null; $('replayCtl').style.d
 // ---- Move analysis (Phase 5) ----
 let analyzing=false, anaStopFlag=false, replay=null, anaSelected=null;
 let viewUpTo=null; // 5.4: board shows position after this many moves (null=latest)
-function scrollBoardIntoView(){ const cv=$('board'); if(cv&&cv.scrollIntoView) cv.scrollIntoView({behavior:'smooth',block:'start'}); }
+// 9/5.4: never scroll on move/replay clicks while the board is visible
+// (sticky board); smooth scrollIntoView made the board rattle up/down.
+// Only if the board is entirely off-screen, jump instantly to fixed offset.
+function scrollBoardIntoView(){ const cv=$('board'); if(!cv||!cv.getBoundingClientRect) return;
+  const r=cv.getBoundingClientRect();
+  if(r.bottom>0&&r.top<window.innerHeight) return; // visible: zero scroll
+  window.scrollTo(0,(window.scrollY||0)+r.top-8); }
 let anaLevel='beginner'; // 6.1 explanation level
 try{ const lv=localStorage.getItem('gomoku-ana-level');
   if(lv==='advanced'||lv==='beginner') anaLevel=lv; }catch(e){}
@@ -292,8 +298,9 @@ function renderAnalysis(){
     const g=moveGrade(i,WHOLE_BUDGET);
     const b=document.createElement('button');
     b.textContent=(i+1)+' '+(i%2===0?'黒':'白')+' '+Rules.coordName(m.x,m.y)+(g?' '+g.grade:'');
+    const gradeClass={'最善手':'g-best','好手':'g-good','普通':'g-normal','疑問手':'g-dubious','悪手':'g-bad','敗着':'g-blunder'}[g&&g.grade];
+    b.className='moveBtn'+(gradeClass?' '+gradeClass:'')+(anaSelected===i?' selected':'');
     b.onclick=()=>{ anaSelected=i; viewUpTo=i+1; replay=null; $('replayCtl').style.display='none'; render(); scrollBoardIntoView(); };
-    if(anaSelected===i) b.style.background='#e8d9a8';
     list.appendChild(b);
   });
   const det=$('anaDetail');
