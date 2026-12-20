@@ -1,7 +1,7 @@
 <!DOCTYPE html>
 <html lang="ja"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>五目並べ・連珠 対局</title>
+<title>五目並べ・連珠 対戦</title>
 <style>
 body{font-family:sans-serif;margin:10px;background:#f5f1e8;color:#222}
 h1{font-size:19px;margin:4px 0 8px}
@@ -16,17 +16,17 @@ button:active{background:#e8e0cc} button:disabled{opacity:.45}
 textarea{width:100%;height:90px;font-size:13px}
 .note{font-size:12px;color:#555}
 </style></head><body>
-<h1>五目並べ・連珠 対局</h1>
+<h1>五目並べ・連珠 対戦</h1>
 <div class="controls">
-<label>ルール <select id="rule"><option value="freestyle">禁手なし</option><option value="renju">連珠</option></select></label>
-<label>開局 <select id="opening"><option value="free">自由開局</option><option value="swap2">swap2（連珠）</option></select></label>
-<label>対戦 <select id="mode"><option value="ai">AI対戦</option><option value="hh">人間同士</option></select></label>
+<label>ルール <select id="rule"><option value="freestyle">置いてはいけない場所なし</option><option value="renju">連珠（黒に置いてはいけない場所があります）</option></select></label>
+<label>始め方 <select id="opening"><option value="free">自由に置く</option><option value="swap2">swap2（連珠の始め方）</option></select></label>
+<label>相手 <select id="mode"><option value="ai">AI</option><option value="hh">人間同士</option></select></label>
 <label>手番 <select id="side"><option value="black">先手（黒／swap2では3手置く側）</option><option value="white">後手（白／swap2では選ぶ側）</option></select></label>
-<button id="new">新規対局</button>
+<button id="new">新しく始める</button>
 </div>
 <canvas id="board"></canvas>
 <div id="lastSearch" class="note"></div>
-<div id="status">エンジン読み込み中…（初回は約40MBの読み込みがあります）</div>
+<div id="status">AIを準備しています…（初回は約40MBの読み込みがあります）</div>
 <div class="controls" id="choice" style="display:none">
 <button data-choice="black">黒を取る</button>
 <button data-choice="white">白を取る</button>
@@ -34,22 +34,22 @@ textarea{width:100%;height:90px;font-size:13px}
 </div>
 <div class="controls">
 <button id="undo">待った</button>
-<button id="resign">投了</button>
-<button id="rematch">再戦</button>
-<button id="interrupt" style="display:none">AI思考を中断</button>
+<button id="resign">負けを認める</button>
+<button id="rematch">もう一度対戦</button>
+<button id="interrupt" style="display:none">AIの考えを打ち切る</button>
 </div>
-<h3>棋譜</h3><div id="kifu"></div>
-<h3>着手分析</h3>
+<h3>対局の記録</h3><div id="kifu"></div>
+<h3>手の良し悪しを調べる</h3>
 <div class="controls">
-<label>解析局面数 <select id="anaBudget">
-<option value="500000">50万（標準）</option>
-<option value="2000000">200万（高精度）</option>
-<option value="5000000">500万（上限）</option></select></label>
-<button id="anaPosition">この局面を分析</button>
-<button id="anaAll">全着手分析（50万/手）</button>
-<button id="anaStop" style="display:none">分析を中断</button>
-<button id="anaResume" style="display:none">分析を再開</button>
-<button id="anaClear">保存した分析を消去</button>
+<label>どれだけ詳しく調べるか <select id="anaBudget">
+<option value="500000">50万通り（ふつう）</option>
+<option value="2000000">200万通り（詳しく）</option>
+<option value="5000000">500万通り（いちばん詳しく）</option></select></label>
+<button id="anaPosition">この場面を調べる</button>
+<button id="anaAll">すべての手を調べる（1手に50万通り）</button>
+<button id="anaStop" style="display:none">調べるのをやめる</button>
+<button id="anaResume" style="display:none">続きを調べる</button>
+<button id="anaClear">保存した調べた結果を消す</button>
 </div>
 <div id="anaProgress" class="note"></div>
 <div id="anaList"></div>
@@ -57,18 +57,18 @@ textarea{width:100%;height:90px;font-size:13px}
 <div class="controls" id="replayCtl" style="display:none">
 <button id="replayBack">◀ 戻る</button>
 <button id="replayFwd">進む ▶</button>
-<button id="replayExit">再生を終了</button>
+<button id="replayExit">見るのをやめる</button>
 <span id="replayInfo"></span>
 </div>
-<p class="note">評価値は手番側から見た値で、プラスが手番側に有利です。+M○は○手以内の必勝が証明された状態、-M○は○手以内の敗勢が証明された状態です。候補手の評価は探索の深さが候補ごとに異なるため目安ですが、「この局面を分析」では上位候補を同一条件で再探索して比べ直します。分析結果はこのブラウザに保存され、再読み込み後も復元されます。それ以外は評価関数による推定で、勝率ではありません。</p>
+<p class="note">数字はAIの見立てで、指す側から見てプラスが有利です。+M○は「○手以内に必ず勝てます」、-M○は「○手以内に必ず負けます」という意味です。それ以外の数字はAIの見立てにすぎず、勝つ確率ではありません。良さそうな手の数字は、手ごとに調べた量が違うので大まかな目安です。「この場面を調べる」を押すと、良さそうな手をどれも同じだけ調べ直して比べ直します。調べた結果はこのブラウザに保存され、ページを開き直しても残ります。</p>
 <div class="controls" style="margin-top:8px">
-<button id="export">棋譜を書き出す</button>
-<button id="import">棋譜を読み込む</button>
+<button id="export">対局の記録を書き出す</button>
+<button id="import">対局の記録を読み込む</button>
 </div>
-<textarea id="kifuText" placeholder="書き出した棋譜がここに表示されます。読み込む場合はここに貼り付けてください。"></textarea>
-<p class="note">通常対局のAIは200万局面を探索します（中断可能）。AIはブラウザ内で計算し、盤面をサーバーへ送りません。エンジン：Rapfi（GPL-3.0-or-later）、評価ネットワーク：CC0。詳細はリポジトリのREADMEをご覧ください。</p>
+<textarea id="kifuText" placeholder="書き出した対局の記録がここに表示されます。読み込む場合はここに貼り付けてください。"></textarea>
+<p class="note">AIは1手ごとに200万通りの進み方を調べてから置きます（途中で打ち切ることもできます）。AIはこのブラウザの中で計算し、盤面の情報は外に送りません。AIのプログラム：Rapfi（GPL-3.0-or-later）、学習データ：CC0。詳しくはリポジトリのREADMEをご覧ください。</p>
 <script src="rules.js?v=2"></script>
 <script src="game.js"></script>
-<script src="analysis.js?v=3"></script>
-<script src="app.js?v=5"></script>
+<script src="analysis.js?v=4"></script>
+<script src="app.js?v=6"></script>
 </body></html>

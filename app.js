@@ -20,9 +20,9 @@ function startWorker(){
       m=/INFO TOTALNODES (\d+)/.exec(d.line); if(m) thinkInfo.nodes=+m[1];
     }
     else if(d.type==='result'&&pending&&d.id===pending.id){ const p=pending; pending=null; stopThinkUI(); p.resolve(d); }
-    else if(d.type==='error'){ statusMsg='エンジンエラー: '+d.message; render(); }
+    else if(d.type==='error'){ statusMsg='AIで問題が起きました：'+d.message; render(); }
   };
-  worker.onerror=e=>{ statusMsg='Workerエラー: '+e.message; render(); };
+  worker.onerror=e=>{ statusMsg='AIで問題が起きました：'+e.message; render(); };
 }
 function engineSearch(nodes){
   return new Promise(resolve=>{
@@ -70,7 +70,7 @@ async function maybeAI(){
           nodes:r.nodes!=null?r.nodes:(nm?+nm[1]*1000:null),wallMs:r.wallMs,
           eval:parseEval(r.evalLine),provisional:!!r.interrupted};
         if(r.interrupted){ state.provisional=(state.provisional||[]).concat([idx]);
-          statusMsg='AIは思考を中断し、暫定手 '+lastSearch.move+' を指しました（探索完了前の手です）'; }
+          statusMsg='AIは考えるのを打ち切って、'+lastSearch.move+' に置きました（考え終わる前に決めた手です）'; }
         else if(state.phase==='play') statusMsg='';
       } }
     save(); render(); maybeAI();
@@ -90,19 +90,19 @@ function actorName(a){
   return a==='A'?'先手側':'後手側';
 }
 function statusText(){
-  if(!workerReady&&state.mode==='ai') return 'エンジン読み込み中…（初回は約40MBの読み込みがあります）';
-  if(pending){ let s='AI思考中… '+Math.round((Date.now()-thinkStart)/1000)+'秒';
+  if(!workerReady&&state.mode==='ai') return 'AIを準備しています…（初回は約40MBの読み込みがあります）';
+  if(pending){ let s='AIが考えています… '+Math.round((Date.now()-thinkStart)/1000)+'秒';
     if(thinkInfo){ const p=[];
-      if(thinkInfo.depth!=null) p.push('深さ'+thinkInfo.depth);
+      if(thinkInfo.depth!=null) p.push(thinkInfo.depth+'手先まで調べています');
       if(thinkInfo.eval!=null){ const mm=/^([+-])M(\d+)$/.exec(thinkInfo.eval);
-        p.push(mm?'評価'+thinkInfo.eval+'（'+mm[2]+'手以内の'+(mm[1]==='+'?'必勝':'敗勢')+'証明）':'評価'+thinkInfo.eval); }
-      if(thinkInfo.nodes!=null) p.push(thinkInfo.nodes.toLocaleString()+'局面');
-      if(thinkInfo.pv) p.push('読み筋 '+thinkInfo.pv.slice(0,8).map(m=>Rules.coordName(m.x,m.y)).join(' '));
+        p.push(mm?(mm[2]+'手以内に必ず'+(mm[1]==='+'?'勝てます':'負けます')):'AIの見立て '+thinkInfo.eval); }
+      if(thinkInfo.nodes!=null) p.push(thinkInfo.nodes.toLocaleString()+'通りの進み方を調べました');
+      if(thinkInfo.pv) p.push('この先の進み方の予想 '+thinkInfo.pv.slice(0,8).map(m=>Rules.coordName(m.x,m.y)).join(' '));
       if(p.length) s+='（'+p.join('、')+'）'; }
     return s; }
   if(state.phase==='finished')
-    return '対局終了：'+(state.winner===0?'引き分け':(state.winner===Rules.BLACK?'黒':'白')+'の勝ち')+'（'+state.winReason+'）';
-  if(state.phase==='swap3') return actorName(state.proposer)+'が開局の3手（黒・白・黒）を置いています（'+(state.moves.length+1)+'手目）';
+    return '対戦が終わりました：'+(state.winner===0?'引き分け':(state.winner===Rules.BLACK?'黒':'白')+'の勝ち')+'（'+state.winReason+'）';
+  if(state.phase==='swap3') return actorName(state.proposer)+'が最初の3手（黒・白・黒）を置いています（'+(state.moves.length+1)+'手目）';
   if(state.phase==='swapChoice1') return actorName(state.chooser)+'の選択です：黒を取る／白を取る／2手追加する';
   if(state.phase==='swapAdd2') return actorName(state.chooser)+'が追加の2手（白・黒）を置いています';
   if(state.phase==='swapChoice2') return actorName(state.proposer)+'の選択です：黒を取る／白を取る';
@@ -149,11 +149,11 @@ function render(){
   if(!state) return;
   draw(); renderStatus();
   const ls=$('lastSearch'); if(ls) ls.textContent=lastSearch?
-    '直近のAI探索：'+lastSearch.move+'、予算'+lastSearch.budget.toLocaleString()+'局面'+
-    (lastSearch.nodes!=null?'、実探索'+lastSearch.nodes.toLocaleString()+'局面':'')+
+    'AIが最後に考えたとき：'+lastSearch.move+' に置きました。調べる上限は'+lastSearch.budget.toLocaleString()+'通り'+
+    (lastSearch.nodes!=null?'、実際に調べたのは'+lastSearch.nodes.toLocaleString()+'通り':'')+
     (lastSearch.wallMs!=null?'、'+(lastSearch.wallMs/1000).toFixed(1)+'秒':'')+
-    (lastSearch.provisional?'、暫定手（中断）':'、探索完了'):'';
-  $('kifu').textContent=state.moves.map((m,i)=>(i+1)+' '+(i%2===0?'黒':'白')+' '+Rules.coordName(m.x,m.y)+((state.provisional||[]).includes(i)?'（暫定手）':'')).join('\n')||'（まだ着手がありません）';
+    (lastSearch.provisional?'、途中で打ち切りました':'、最後まで調べました'):'';
+  $('kifu').textContent=state.moves.map((m,i)=>(i+1)+' '+(i%2===0?'黒':'白')+' '+Rules.coordName(m.x,m.y)+((state.provisional||[]).includes(i)?'（考え終わる前に決めた手）':'')).join('\n')||'（まだ何も置かれていません）';
   const choose=Game.actorToChoose(state);
   const showChoice=choose&&(state.mode==='hh'||choose==='A');
   $('choice').style.display=showChoice?'':'none';
@@ -177,10 +177,10 @@ document.querySelectorAll('#choice button').forEach(b=>b.onclick=()=>{
   statusMsg=r.ok?'':r.reason; save(); render(); maybeAI(); });
 $('export').onclick=()=>{ $('kifuText').value=Game.formatKifu(state); $('kifuText').select(); };
 $('import').onclick=()=>{ const r=Game.parseKifu($('kifuText').value);
-  if(!r.ok){ statusMsg='読み込み失敗：'+r.reason; render(); return; }
+  if(!r.ok){ statusMsg='読み込めませんでした：'+r.reason; render(); return; }
   state=r.state; $('rule').value=state.rule; $('opening').value=state.opening;
   $('mode').value=state.mode; $('side').value=state.humanSide;
-  statusMsg='棋譜を読み込みました'; save(); render(); maybeAI(); };
+  statusMsg='対局の記録を読み込みました'; save(); render(); maybeAI(); };
 $('board').addEventListener('click',ev=>{
   if(pending||analyzing||replay||!state) return;
   const actor=Game.actorToPlace(state); if(!actor) return;
@@ -247,13 +247,13 @@ function evalText(ev){ return Analysis.evalText(ev); }
 function candidateLine(entry){
   const s=entry.search;
   const fmt=c=>Rules.coordName(c.move.x,c.move.y)+' '+evalText(c.eval)+
-    (c.depth!=null?'（深さ'+c.depth+'）':'');
+    (c.depth!=null?'（'+c.depth+'手先まで調べています）':'');
   if(entry.researched&&entry.researched.results.length){
     const merged=Analysis.mergeResearched(s.candidates,entry.researched.results);
-    return '候補手（上位候補を各'+(entry.researched.perBudget/10000)+
-      '万局面の同一条件で再探索した評価）：'+merged.map(fmt).join('、');
+    return 'ほかに良さそうな手を、どれも同じだけ（各'+(entry.researched.perBudget/10000)+
+      '万通り）調べ直した結果です：'+merged.map(fmt).join('、');
   }
-  return '候補手（評価は目安です。候補ごとに探索の深さが異なります）：'+
+  return 'ほかに良さそうな手です（手ごとに調べた量が違うので、数字は大まかな目安です）：'+
     s.candidates.map(fmt).join('、');
 }
 async function researchCandidates(prefixLen,budget){
@@ -266,8 +266,8 @@ async function researchCandidates(prefixLen,budget){
   const results=[];
   for(let k=0;k<targets.length;k++){
     if(anaStopFlag) break;
-    $('anaProgress').textContent='候補手を同一条件で再探索中：'+(k+1)+'／'+targets.length+
-      '手（各'+(perBudget/10000)+'万局面）…';
+    $('anaProgress').textContent='良さそうな手を同じだけ調べ直しています：'+(k+1)+'／'+targets.length+
+      '手（各'+(perBudget/10000)+'万通り）…';
     const moves=state.moves.slice(0,prefixLen).concat([targets[k]]);
     const r=await engineAnalyzeMoves(moves,perBudget);
     if(r.interrupted) break;
@@ -295,22 +295,22 @@ function renderAnalysis(){
   const i=anaSelected, m=state.moves[i];
   const g=moveGrade(i,WHOLE_BUDGET)||moveGrade(i,+$('anaBudget').value);
   if(!g){ det.textContent=(i+1)+'手目 '+(i%2===0?'黒':'白')+' '+Rules.coordName(m.x,m.y)+
-    '：未分析です。「全着手分析」または「この局面を分析」を実行してください。'; return; }
+    '：まだ調べていません。「すべての手を調べる」か「この場面を調べる」を押してください。'; return; }
   const s=g.before.search;
   const lines=[(i+1)+'手目 '+(i%2===0?'黒':'白')+' '+Rules.coordName(m.x,m.y)+'：'+g.grade+
-      (g.provisional?'（暫定）':'')+(g.reason?'　'+g.reason:''),
-    '最善手：'+(s.bestMove?Rules.coordName(s.bestMove.x,s.bestMove.y):'?')+
-      '　評価値（着手側視点）：最善 '+evalText(s.bestEval)+'／実際 '+evalText(g.actualEval)+
-      '　差 '+(g.loss==null?'?':g.loss),
+      (g.provisional?'（まだはっきりとは言えません）':'')+(g.reason?'　'+g.reason:''),
+    'いちばん良い手：'+(s.bestMove?Rules.coordName(s.bestMove.x,s.bestMove.y):'?')+
+      '　AIの見立て（指す側から見て、プラスが有利です）：いちばん良い手 '+evalText(s.bestEval)+'／実際に指した手 '+evalText(g.actualEval)+
+      '　いちばん良い手との差 '+(g.loss==null?'?':g.loss),
     candidateLine(g.before),
-    '最善手の読み筋：'+(s.bestPv?s.bestPv.map(p=>Rules.coordName(p.x,p.y)).join(' '):''),
-    '実際の着手への相手の最善応手：'+(g.after.search.bestMove?
-      Rules.coordName(g.after.search.bestMove.x,g.after.search.bestMove.y):'（対局終了）')];
+    'いちばん良い手からの、この先の進み方の予想：'+(s.bestPv?s.bestPv.map(p=>Rules.coordName(p.x,p.y)).join(' '):''),
+    '実際に指した手に対して、相手がいちばん良いと考える返し手：'+(g.after.search.bestMove?
+      Rules.coordName(g.after.search.bestMove.x,g.after.search.bestMove.y):'（対戦が終わっています）')];
   det.textContent=lines.join('\n');
   const rb=document.createElement('div');
-  const b1=document.createElement('button'); b1.textContent='最善手の読み筋を再生';
+  const b1=document.createElement('button'); b1.textContent='いちばん良い手からの進み方を見る';
   b1.onclick=()=>startReplay(i,s.bestPv||[]);
-  const b2=document.createElement('button'); b2.textContent='実際の着手の後の読み筋を再生';
+  const b2=document.createElement('button'); b2.textContent='実際に指した手からの進み方を見る';
   b2.onclick=()=>startReplay(i,[m].concat(g.after.search.bestPv||[]));
   rb.appendChild(b1); rb.appendChild(b2); det.appendChild(rb);
 }
@@ -320,7 +320,7 @@ function startReplay(base,moves){
   $('replayCtl').style.display=''; updateReplay();
 }
 function updateReplay(){
-  $('replayInfo').textContent='読み筋 '+replay.idx+'/'+replay.moves.length+'手'+
+  $('replayInfo').textContent='この先の進み方 '+replay.idx+'/'+replay.moves.length+'手'+
     (replay.idx>0?'（'+Rules.coordName(replay.moves[replay.idx-1].x,replay.moves[replay.idx-1].y)+'）':'');
   draw();
 }
@@ -329,7 +329,7 @@ $('replayBack').onclick=()=>{ if(replay&&replay.idx>0){replay.idx--;updateReplay
 $('replayExit').onclick=()=>{ replay=null; $('replayCtl').style.display='none'; render(); };
 async function runWholeAnalysis(){
   if(analyzing||pending) return;
-  if(!workerReady){ $('anaProgress').textContent='エンジン再読み込み中です。準備ができたら自動で再開します…';
+  if(!workerReady){ $('anaProgress').textContent='AIを準備し直しています。準備ができたら自動で続けます…';
     const iv=setInterval(()=>{ if(workerReady){clearInterval(iv);runWholeAnalysis();} },300); return; }
   analyzing=true; anaStopFlag=false;
   $('anaStop').style.display=''; $('anaResume').style.display='none';
@@ -337,7 +337,7 @@ async function runWholeAnalysis(){
   for(let i=0;i<total;i++){
     if(anaStopFlag) break;
     if(anaCache.has(anaKey(i,WHOLE_BUDGET))){ done++; continue; }
-    $('anaProgress').textContent='全着手分析中：'+(i+1)+'局面目／全'+total+'局面（完了 '+done+'）';
+    $('anaProgress').textContent='すべての手を調べています：'+(i+1)+'番目／全'+total+'か所（終わったのは '+done+'か所）';
     const entry=await analyzePosition(i,WHOLE_BUDGET);
     if(!entry) break; // interrupted
     done++; renderAnalysis();
@@ -345,14 +345,14 @@ async function runWholeAnalysis(){
   analyzing=false; $('anaStop').style.display='none';
   const remaining=state.moves.length+1-done;
   $('anaProgress').textContent=remaining>0?
-    '分析を中断しました。完了 '+done+'局面、未完了 '+remaining+'局面。':
-    '全着手分析が完了しました（'+done+'局面）。';
+    '調べるのをやめました。終わったのは '+done+'か所、まだなのは '+remaining+'か所です。':
+    'すべての手を調べ終わりました（'+done+'か所）。';
   $('anaResume').style.display=remaining>0?'':'none';
   renderAnalysis(); maybeAI();
 }
 $('anaAll').onclick=runWholeAnalysis;
 $('anaClear').onclick=()=>{ clearAnaCache();
-  $('anaProgress').textContent='保存した分析結果を消去しました。'; renderAnalysis(); };
+  $('anaProgress').textContent='保存した調べた結果を消しました。'; renderAnalysis(); };
 $('anaResume').onclick=runWholeAnalysis;
 $('anaStop').onclick=()=>{
   if(!pending||pending.kind!=='analyze') return;
@@ -366,13 +366,13 @@ $('anaPosition').onclick=async()=>{
   const budget=+$('anaBudget').value;
   const i=anaSelected==null?state.moves.length:anaSelected;
   analyzing=true; $('anaStop').style.display='';
-  $('anaProgress').textContent='局面を分析中（'+(budget/10000)+'万局面）…';
+  $('anaProgress').textContent='この場面を調べています（'+(budget/10000)+'万通り）…';
   // need before/after for grading a move; for current position just before
   await analyzePosition(i,budget);
   if(i<state.moves.length&&!anaStopFlag) await analyzePosition(i+1,budget);
   if(!anaStopFlag) await researchCandidates(i,budget);
   analyzing=false; $('anaStop').style.display='none';
-  $('anaProgress').textContent=anaStopFlag?'局面分析を中断しました。':'局面分析が完了しました。'; anaStopFlag=false;
+  $('anaProgress').textContent=anaStopFlag?'調べるのをやめました。':'調べ終わりました。'; anaStopFlag=false;
   renderAnalysis(); maybeAI();
 };
 
