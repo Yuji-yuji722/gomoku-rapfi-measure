@@ -2,6 +2,12 @@
 'use strict';
 const $=id=>document.getElementById(id);
 const AI_NODES=2000000, CHOICE_NODES=100000; // play: 2M nodes; swap2 colour choice: 100k
+// 7.3: taraguchi opening budget, freely changeable, default 2M, persisted
+function openingBudget(){
+  const v=Math.floor(+($('openingBudget')&&$('openingBudget').value));
+  return (isFinite(v)&&v>=1000)?v:2000000;
+}
+let aiTaraMove=null; // placement chosen during AI decision search (avoid re-search)
 let state=null, worker=null, workerReady=false, searchSeq=0, pending=null, lastBest=null, thinkTimer=null, thinkStart=0;
 let statusMsg='';
 let thinkInfo=null, lastSearch=null; // {depth,eval,nodes,pv} / last AI search summary
@@ -51,8 +57,126 @@ function firstLegal(){ const b=Rules.boardFromMoves(state.moves);
 function parseEval(line){ const m=/INFO EVAL\s+([+-]?M?\d+)/.exec(line||''); if(!m) return 0;
   if(m[1].includes('M')) return m[1].startsWith('-')?-100000:100000; return parseInt(m[1],10); }
 
+// ---- 7.3 Taraguchi-10 AI ----
+// Balance-oriented heuristics on Rapfi evals (documented, not yet calibrated
+// by measurement): swap when the colour to move is clearly worse even with
+// the best move; place the candidate whose eval is closest to even (a move
+// that is too strong invites a swap); declare the 10-option when black is
+// already clearly better before black 5. Move 6 is played strongest.
+const TARA_SWAP_EVAL=-150, TARA_TEN_EVAL=250;
+async function openingSearch(moves,budget,label){
+  startThinkUI();
+  const r=await engineAnalyzeMoves(moves,budget,'play');
+  stopThinkUI();
+  if(r.interrupted){ statusMsg='AIは開局の考えを中断した'; return null; }
+  const search=Analysis.parseSearch(r.lines||[]);
+  lastSearch={move:label,budget,nodes:search.totalNodes,wallMs:r.wallMs,
+    eval:Analysis.score(search.bestEval),provisional:false};
+  return search;
+}
+function taraLegal(x,y){
+  const n=state.moves.length+1;
+  if(Math.max(Math.abs(x-7),Math.abs(y-7))>Game.taraRadius(n)) return false;
+  const b=Rules.boardFromMoves(state.moves);
+  return Rules.evaluateMove(b,x,y,Game.turnColor(state),state.rule).legal;
+}
+function firstLegalInRange(){
+  for(let r=0;r<8;r++)for(let y=7-r;y<=7+r;y++)for(let x=7-r;x<=7+r;x++)
+    if(x>=0&&x<15&&y>=0&&y<15&&taraLegal(x,y)) return {x,y};
+  return firstLegal();
+}
+function balanceMove(search){
+  const cands=(search.candidates||[]).filter(c=>taraLegal(c.move.x,c.move.y));
+  if(cands.length)
+    return cands.slice().sort((a,b)=>
+      Math.abs(Analysis.score(a.eval)??0)-Math.abs(Analysis.score(b.eval)??0))[0].move;
+  if(search.bestMove&&taraLegal(search.bestMove.x,search.bestMove.y)) return search.bestMove;
+  return firstLegalInRange();
+}
+async function aiTaraguchi(){
+  const budget=openingBudget(), n=state.moves.length+1;
+  if(state.phase==='taraDecide'){
+    const search=await openingSearch(state.moves,budget,'開局の判断');
+    const ev=search?Analysis.score(search.bestEval):null;
+    let choice='place';
+    if(ev!=null&&n===5&&ev>=TARA_TEN_EVAL) choice='ten';
+    else if(ev!=null&&ev<=TARA_SWAP_EVAL) choice='swap';
+    if(choice==='place'&&search) aiTaraMove={at:state.moves.length,move:balanceMove(search)};
+    statusMsg='AIの判断：'+(choice==='ten'?'10題オプションを宣言した':
+      choice==='swap'?'スワップした':'自分で置く');
+    Game.applyChoice(state,choice);
+  } else if(state.phase==='taraCandidates'){
+    statusMsg='AIが黒5の候補10か所を示している';
+    const pool=[];
+    const board=Rules.boardFromMoves(state.moves);
+    for(let y=0;y<15;y++)for(let x=0;x<15;x++){
+      if(board[y][x]!==0) continue;
+      if(Math.max(Math.abs(x-7),Math.abs(y-7))>4) continue;
+      if(!Rules.evaluateMove(board,x,y,Rules.BLACK,state.rule).legal) continue;
+      let near=0;
+      for(const m of state.moves)
+        if(Math.max(Math.abs(x-m.x),Math.abs(y-m.y))<=2) near++;
+      pool.push({x,y,near,d:Math.max(Math.abs(x-7),Math.abs(y-7))});
+    }
+    pool.sort((a,b)=>b.near-a.near||a.d-b.d);
+    const targets=pool.slice(0,24);
+    const per=Math.max(5000,Math.floor(budget/Math.max(1,targets.length)));
+    const scored=[];
+    for(let k=0;k<targets.length;k++){
+      $('anaProgress').textContent='AIが候補を調べている：'+(k+1)+'／'+targets.length;
+      const search=await openingSearch(state.moves.concat([targets[k]]),per,'候補の評価');
+      scored.push({move:targets[k],
+        score:search?-(Analysis.score(search.bestEval)??0):-99999});
+    }
+    $('anaProgress').textContent='';
+    scored.sort((a,b)=>b.score-a.score);
+    for(const s of scored){
+      if(state.tara.candidates.length>=10) break;
+      Game.applyCandidate(state,s.move.x,s.move.y); // symmetry/forbidden rejected inside
+    }
+    // fill from wider pool if symmetry left fewer than 10
+    for(const p of pool){
+      if(state.tara.candidates.length>=10) break;
+      Game.applyCandidate(state,p.x,p.y);
+    }
+    statusMsg='AIが黒5の候補10か所を示した';
+  } else if(state.phase==='taraChoose'){
+    const per=Math.max(5000,Math.floor(budget/10));
+    let best=null,bestScore=-Infinity;
+    for(let k=0;k<state.tara.candidates.length;k++){
+      const c=state.tara.candidates[k];
+      $('anaProgress').textContent='AIが候補を選んでいる：'+(k+1)+'／'+state.tara.candidates.length;
+      const search=await openingSearch(state.moves.concat([c]),per,'候補の選択');
+      const sc=search?(Analysis.score(search.bestEval)??0):0; // white to move
+      if(sc>bestScore){ bestScore=sc; best=c; }
+    }
+    $('anaProgress').textContent='';
+    if(best){ Game.applyMove(state,best.x,best.y);
+      statusMsg='AIは候補から'+Rules.coordName(best.x,best.y)+'を選んだ'; }
+  } else if(state.phase==='taraPlace'){
+    let mv=null;
+    if(n===1) mv={x:7,y:7};
+    else if(aiTaraMove&&aiTaraMove.at===state.moves.length) mv=aiTaraMove.move;
+    else {
+      const search=await openingSearch(state.moves,budget,'開局の着手');
+      if(search) mv=(n===6&&search.bestMove&&taraLegal(search.bestMove.x,search.bestMove.y))?
+        search.bestMove:balanceMove(search);
+    }
+    aiTaraMove=null;
+    if(!mv||!taraLegal(mv.x,mv.y)) mv=firstLegalInRange();
+    if(mv) Game.applyMove(state,mv.x,mv.y);
+    if(state.phase==='play') statusMsg='開局が終わった。黒は'+actorName(state.blackPlayer)+'、白は'+actorName(state.whitePlayer);
+  }
+  save(); render(); maybeAI();
+}
+
 async function maybeAI(){
   if(!state||state.mode!=='ai'||!workerReady||pending||analyzing) return;
+  if(state.opening==='taraguchi'&&state.phase.startsWith('tara')){
+    const actor=Game.actorToPlace(state)||Game.actorToChoose(state);
+    if(actor==='B'){ await aiTaraguchi(); return; }
+    return;
+  }
   const place=Game.actorToPlace(state), choose=Game.actorToChoose(state);
   if(place==='B'){
     const nodes=(state.phase==='play')?AI_NODES:CHOICE_NODES;
@@ -105,6 +229,17 @@ function statusText(){
   if(state.phase==='swapChoice1') return actorName(state.chooser)+'の選択：黒を取る／白を取る／2手追加する';
   if(state.phase==='swapAdd2') return actorName(state.chooser)+'が追加の2手（白・黒）を置いている';
   if(state.phase==='swapChoice2') return actorName(state.proposer)+'の選択：黒を取る／白を取る';
+  if(state.phase==='taraPlace'){ const n=state.moves.length+1, r=Game.taraRadius(n);
+    return '公式開局：'+actorName(state.tara.placer)+'が'+(n%2===1?'黒':'白')+n+'を置く番'+
+      (n===1?'（天元）':r<99?'（置ける範囲は中央'+(2*r+1)+'×'+(2*r+1)+'）':'（どこでもよい）'); }
+  if(state.phase==='taraDecide'){ const n=state.moves.length+1;
+    return '公式開局：'+actorName(state.tara.decider)+'の判断。'+(n%2===1?'黒':'白')+n+
+      'を自分で置く／スワップ（相手に置かせる）'+(n===5?'／10題オプションを宣言':''); }
+  if(state.phase==='taraCandidates')
+    return '公式開局：'+actorName(state.tara.declarer)+'が黒5の候補を示す番（'+
+      state.tara.candidates.length+'／10か所。印をもう一度押すと取り消す）';
+  if(state.phase==='taraChoose')
+    return '公式開局：'+actorName(state.whitePlayer)+'が候補10か所から黒5を選ぶ番';
   const c=Game.turnColor(state);
   return (c===Rules.BLACK?'黒':'白')+'の手番（'+actorName(Game.actorToPlace(state))+'）';
 }
@@ -122,6 +257,24 @@ function draw(){
   for(let i=0;i<15;i++){ ctx.fillText('abcdefghijklmno'[i],pad+i*step,geo.letterY);
     ctx.fillText(String(15-i),geo.numX,pad+i*step+step*0.15); }
   [3,7,11].forEach(x=>[3,7,11].forEach(y=>{ctx.beginPath();ctx.arc(pad+x*step,pad+y*step,step*0.09,0,7);ctx.fill();}));
+  // 7.3: allowed range + 10-option candidate markers (latest view only)
+  if(!replay&&viewUpTo==null&&state.opening==='taraguchi'&&state.tara){
+    if(state.phase==='taraPlace'){
+      const r=Game.taraRadius(state.moves.length+1);
+      if(r<99){ ctx.strokeStyle='#06c'; ctx.lineWidth=2.5;
+        ctx.strokeRect(pad+(7-r)*step-step*0.42,pad+(7-r)*step-step*0.42,
+          (2*r)*step+step*0.84,(2*r)*step+step*0.84); }
+    }
+    if(state.phase==='taraCandidates'||state.phase==='taraChoose'){
+      ctx.strokeStyle='#06c'; ctx.fillStyle='#06c'; ctx.lineWidth=2.5;
+      ctx.font='bold '+(step*0.5)+'px sans-serif'; ctx.textAlign='center';
+      state.tara.candidates.forEach((c,i)=>{
+        const cx=pad+c.x*step, cy=pad+c.y*step;
+        ctx.beginPath(); ctx.arc(cx,cy,step*0.42,0,7); ctx.stroke();
+        ctx.fillText(String(i+1),cx,cy+step*0.18);
+      });
+    }
+  }
   // forbidden points (renju, black to move or opening black stone)
   if(!replay&&viewUpTo==null&&state.rule==='renju'&&state.phase!=='finished'&&Game.turnColor(state)===Rules.BLACK){
     const board=Rules.boardFromMoves(state.moves);
@@ -153,13 +306,18 @@ function render(){
     (lastSearch.wallMs!=null?'、'+(lastSearch.wallMs/1000).toFixed(1)+'秒':'')+
     (lastSearch.provisional?'、暫定手（中断）':'、探索完了'):'';
   const choose=Game.actorToChoose(state);
-  const showChoice=choose&&(state.mode==='hh'||choose==='A');
+  const showChoice=choose&&(state.mode==='hh'||choose==='A')&&state.phase!=='taraDecide'&&state.phase!=='taraChoose';
   $('choice').style.display=showChoice?'':'none';
   $('choiceAdd2').style.display=state.phase==='swapChoice1'?'':'none';
+  const showTara=state.phase==='taraDecide'&&(state.mode==='hh'||state.tara.decider==='A');
+  $('taraChoice').style.display=showTara?'':'none';
+  $('taraTen').style.display=state.moves.length===4?'':'none';
   renderAnalysis();
 }
 function save(){ try{ localStorage.setItem('gomoku-state',JSON.stringify(state)); }catch(e){} }
 function newGameFromUI(){
+  if($('opening').value!=='free') $('rule').value='renju';
+  aiTaraMove=null;
   state=Game.newGame({rule:$('rule').value,opening:$('opening').value,mode:$('mode').value,humanSide:$('side').value});
   viewUpTo=null; replay=null; anaSelected=null; $('replayCtl').style.display='none';
   statusMsg=''; save(); render(); maybeAI();
@@ -174,6 +332,15 @@ $('resign').onclick=()=>{ if(state.phase==='finished')return;
 document.querySelectorAll('#choice button').forEach(b=>b.onclick=()=>{
   const r=Game.applyChoice(state,b.dataset.choice);
   statusMsg=r.ok?'':r.reason; save(); render(); maybeAI(); });
+document.querySelectorAll('#taraChoice button').forEach(b=>b.onclick=()=>{
+  const r=Game.applyChoice(state,b.dataset.tara);
+  statusMsg=r.ok?(b.dataset.tara==='ten'?'10題オプションを宣言した。黒5の候補10か所を盤で示す':
+    b.dataset.tara==='swap'?'スワップした':''):r.reason;
+  save(); render(); maybeAI(); });
+$('opening').onchange=()=>{ if($('opening').value!=='free') $('rule').value='renju'; };
+$('openingBudget').onchange=()=>{
+  try{ localStorage.setItem('gomoku-opening-budget',String(openingBudget())); }catch(e){}
+  $('openingBudget').value=openingBudget(); };
 $('export').onclick=()=>{ $('kifuText').value=Game.formatKifu(state); $('kifuText').select(); };
 $('import').onclick=()=>{ const r=Game.parseKifu($('kifuText').value);
   if(!r.ok){ statusMsg='読み込み失敗：'+r.reason; render(); return; }
@@ -219,14 +386,14 @@ function clearAnaCache(){ anaCache=new Map();
 const WHOLE_BUDGET=500000;
 function anaKey(prefixLen,budget){ return Analysis.positionKey(state.rule,state.moves,prefixLen,budget); }
 function engineAnalyze(prefixLen,budget){ return engineAnalyzeMoves(state.moves.slice(0,prefixLen),budget); }
-function engineAnalyzeMoves(moves,budget){
+function engineAnalyzeMoves(moves,budget,kind){
   return new Promise(resolve=>{
     const prefixLen=moves.length;
     const color=prefixLen%2===0?Rules.BLACK:Rules.WHITE;
     const own=[],opp=[];
     moves.forEach((m,i)=>{
       ((i%2===0?Rules.BLACK:Rules.WHITE)===color?own:opp).push([m.x,m.y]); });
-    pending={id:++searchSeq,resolve,kind:'analyze'};
+    pending={id:++searchSeq,resolve,kind:kind||'analyze'};
     worker.postMessage({type:'analyze',id:pending.id,rule:state.rule==='renju'?4:0,
       nodes:budget,own,opp});
   });
@@ -242,6 +409,7 @@ async function analyzePosition(prefixLen,budget){
 }
 // grade for move index i (0-based), using searches before/after at given budget
 function moveGrade(i,budget){
+  if(Game.isOpeningMove(state,i)) return null; // 7.3: opening excluded
   const before=anaCache.get(anaKey(i,budget));
   const after=anaCache.get(anaKey(i+1,budget));
   if(!before||!after) return null;
@@ -297,7 +465,8 @@ function renderAnalysis(){
   state.moves.forEach((m,i)=>{
     const g=moveGrade(i,WHOLE_BUDGET);
     const b=document.createElement('button');
-    b.textContent=(i+1)+' '+(i%2===0?'黒':'白')+' '+Rules.coordName(m.x,m.y)+(g?' '+g.grade:'');
+    b.textContent=(i+1)+' '+(i%2===0?'黒':'白')+' '+Rules.coordName(m.x,m.y)+
+      (Game.isOpeningMove(state,i)?' 開局':(g?' '+g.grade:''));
     const gradeClass={'最善手':'g-best','好手':'g-good','普通':'g-normal','疑問手':'g-dubious','悪手':'g-bad','敗着':'g-blunder'}[g&&g.grade];
     b.className='moveBtn'+(gradeClass?' '+gradeClass:'')+(anaSelected===i?' selected':'');
     b.onclick=()=>{ anaSelected=i; viewUpTo=i+1; replay=null; $('replayCtl').style.display='none'; render(); scrollBoardIntoView(); };
@@ -306,6 +475,11 @@ function renderAnalysis(){
   const det=$('anaDetail');
   if(anaSelected==null||anaSelected>=state.moves.length){ det.textContent=''; return; }
   const i=anaSelected, m=state.moves[i];
+  if(Game.isOpeningMove(state,i)){
+    det.textContent=(i+1)+'手目 '+(i%2===0?'黒':'白')+' '+Rules.coordName(m.x,m.y)+
+      '：公式開局の手。分析の対象外。';
+    return;
+  }
   const g=moveGrade(i,WHOLE_BUDGET)||moveGrade(i,+$('anaBudget').value);
   if(!g){ det.textContent=(i+1)+'手目 '+(i%2===0?'黒':'白')+' '+Rules.coordName(m.x,m.y)+
     '：未分析。「最初から」または「この手のみ」を実行する。'; return; }
@@ -403,17 +577,18 @@ async function runWholeAnalysis(){
     const iv=setInterval(()=>{ if(workerReady){clearInterval(iv);runWholeAnalysis();} },300); return; }
   analyzing=true; anaStopFlag=false;
   $('anaStop').style.display=''; $('anaResume').style.display='none';
-  const total=state.moves.length+1; let done=0;
-  for(let i=0;i<total;i++){
+  const startPos=state.opening==='taraguchi'?Math.min(6,state.moves.length):0;
+  const total=state.moves.length+1-startPos; let done=0;
+  for(let i=startPos;i<state.moves.length+1;i++){
     if(anaStopFlag) break;
     if(anaCache.has(anaKey(i,WHOLE_BUDGET))){ done++; continue; }
-    $('anaProgress').textContent='分析中：'+(i+1)+'局面目／全'+total+'局面（完了 '+done+'）';
+    $('anaProgress').textContent='分析中：'+(done+1)+'局面目／全'+total+'局面（完了 '+done+'）';
     const entry=await analyzePosition(i,WHOLE_BUDGET);
     if(!entry) break; // interrupted
     done++; renderAnalysis();
   }
   analyzing=false; $('anaStop').style.display='none';
-  const remaining=state.moves.length+1-done;
+  const remaining=total-done;
   $('anaProgress').textContent=remaining>0?
     '分析を中断した。完了 '+done+'局面、未完了 '+remaining+'局面。':
     '分析が完了した（'+done+'局面）。';
@@ -438,6 +613,8 @@ $('anaPosition').onclick=async()=>{
   if(analyzing||pending||!workerReady) return;
   const budget=+$('anaBudget').value;
   const i=anaSelected==null?state.moves.length:anaSelected;
+  if(Game.isOpeningMove(state,i)){
+    $('anaProgress').textContent='公式開局の手は分析の対象外。'; return; }
   analyzing=true; $('anaStop').style.display='';
   $('anaProgress').textContent='分析中（'+(budget/10000)+'万局面）…';
   // need before/after for grading a move; for current position just before
@@ -458,6 +635,8 @@ $('anaPosition').onclick=async()=>{
   }catch(e){}
   if(!restored) state=Game.newGame({rule:'freestyle',opening:'free',mode:'ai',humanSide:'black'});
   $('anaLevel').value=anaLevel;
+  try{ const ob=+localStorage.getItem('gomoku-opening-budget');
+    if(isFinite(ob)&&ob>=1000) $('openingBudget').value=ob; }catch(e){}
   loadAnaCache();
   startWorker(); render();
 })();

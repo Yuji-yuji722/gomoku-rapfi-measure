@@ -44,9 +44,10 @@ select,button{min-height:46px}
 <h1>五目並べ・連珠 対局</h1>
 <div class="controls">
 <label>ルール <select id="rule"><option value="freestyle">禁手なし</option><option value="renju">連珠</option></select></label>
-<label>開局 <select id="opening"><option value="free">自由開局</option><option value="swap2">swap2（連珠）</option></select></label>
+<label>開局 <select id="opening"><option value="free">自由開局</option><option value="swap2">swap2（連珠）</option><option value="taraguchi">公式開局（五珠交代打ち・連珠）</option></select></label>
 <label>対戦 <select id="mode"><option value="ai">AI対戦</option><option value="hh">人間同士</option></select></label>
-<label>手番 <select id="side"><option value="black">先手（黒／swap2では3手置く側）</option><option value="white">後手（白／swap2では選ぶ側）</option></select></label>
+<label>手番 <select id="side"><option value="black">先手（黒／swap2では3手置く側／公式開局では仮先）</option><option value="white">後手（白／swap2では選ぶ側／公式開局では仮後）</option></select></label>
+<label>公式開局の探索局面数 <input id="openingBudget" type="number" value="2000000" min="1000" step="10000" style="font-size:15px;min-height:42px;width:130px;padding:8px;border-radius:8px;border:1px solid #b8a888;background:#fffdf7"></label>
 <button id="new">新規対局</button>
 </div>
 <div class="layout"><div class="boardCol">
@@ -64,6 +65,11 @@ select,button{min-height:46px}
 <button data-choice="black">黒を取る</button>
 <button data-choice="white">白を取る</button>
 <button data-choice="add2" id="choiceAdd2">2手追加して相手に選ばせる</button>
+</div>
+<div class="controls" id="taraChoice" style="display:none">
+<button data-tara="place">自分で置く</button>
+<button data-tara="swap">スワップ（相手に置かせる）</button>
+<button data-tara="ten" id="taraTen">10題オプションを宣言</button>
 </div>
 <div class="controls">
 <button id="undo">待った</button>
@@ -97,11 +103,11 @@ select,button{min-height:46px}
 <button id="import">棋譜を読み込む</button>
 </div>
 <textarea id="kifuText" placeholder="書き出した棋譜がここに表示される。読み込む場合はここに貼り付ける。"></textarea>
-<p class="note">通常対局のAIは200万局面を探索する（中断可能）。AIはブラウザ内で計算し、盤面をサーバーへ送らない。エンジン：Rapfi（GPL-3.0-or-later）、評価ネットワーク：CC0。詳細はリポジトリのREADMEを見る。</p>
+<p class="note">通常対局のAIは200万局面を探索する（中断可能）。公式開局（五珠交代打ち）のAIの探索局面数は上の設定で自由に変えられる（初期値200万。候補10か所の評価と選択では、合計が設定値ほどになるよう分けて使う）。公式開局の手は分析の対象外。AIはブラウザ内で計算し、盤面をサーバーへ送らない。エンジン：Rapfi（GPL-3.0-or-later）、評価ネットワーク：CC0。詳細はリポジトリのREADMEを見る。</p>
 <script src="rules.js?v=2"></script>
-<script src="game.js?v=2"></script>
+<script src="game.js?v=3"></script>
 <script src="analysis.js?v=6"></script>
 <script src="explain.js?v=2"></script>
 <script src="boardview.js?v=3"></script>
-<script src="app.js?v=13"></script>
+<script src="app.js?v=14"></script>
 </body></html>
