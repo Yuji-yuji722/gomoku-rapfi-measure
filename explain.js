@@ -179,8 +179,28 @@
   // o: {rule,moves(before this move),moveIndex,actualMove,bestMove,bestEval,
   //     actualEval,grade,loss,reason,provisional,candidates,bestPv,
   //     opponentReply,opponentPv,depth,budget}
+  function pvEndsInWin(moves,pv,rule){
+    if(!pv||!pv.length) return false;
+    const all=moves.concat(pv), last=all[all.length-1];
+    const board=Rules.boardFromMoves(all.slice(0,-1));
+    const color=(all.length-1)%2===0?BLACK:WHITE;
+    return Rules.evaluateMove(board,last.x,last.y,color,rule).win;
+  }
   function explainMove(o){
     const moves=o.moves||[], i=o.moveIndex!=null?o.moveIndex:moves.length;
+    // Mate number is an upper bound; if a shown PV reaches five sooner,
+    // the number in the explanation must agree with that PV.
+    if(Analysis&&Analysis.tightenMate){
+      const actualPv=o.actualMove?[o.actualMove].concat(o.opponentPv||[]):null;
+      o={...o,
+        bestEval:Analysis.tightenMate(o.bestEval,o.bestPv,
+          pvEndsInWin(moves,o.bestPv,o.rule)),
+        actualEval:Analysis.tightenMate(o.actualEval,actualPv,
+          pvEndsInWin(moves,actualPv,o.rule)),
+        candidates:(o.candidates||[]).map(c=>({...c,
+          eval:Analysis.tightenMate(c.eval,c.pv,
+            pvEndsInWin(moves,c.pv,o.rule))}))};
+    }
     const color=i%2===0?BLACK:WHITE, opp=oppOf(color);
     const board=Rules.boardFromMoves(moves);
     const actual=o.actualMove, best=o.bestMove;

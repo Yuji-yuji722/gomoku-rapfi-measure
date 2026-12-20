@@ -136,6 +136,21 @@
   // stale results from a different engine are never restored.
   const ENGINE_VERSION='rapfi-1387d11-mix9svq-1';
   // 5.6: mate distance is an upper bound ("within n plies"), not exact.
+  // Evidence (2026-12-21): Rapfi types.h encodes mate_in(ply)=VALUE_MATE-ply
+  // and iohelper prints +M(VALUE_MATE-value); the search returns the first
+  // proven bound it finds, not the shortest mate. On the reported position
+  // (1.h8 h7 2.i9 i8 3.g7 f6, black to move) native Rapfi at depth 18
+  // returned +M51 with a 19-move PV; more search gave +M49, and extending
+  // the PV move by move reached five in 31. So +M49 was a true upper bound
+  // but stale next to the shown 31-move line: an app display bug.
+  // tightenMate: once a shown PV actually reaches five in N moves, the
+  // displayed mate number must not exceed N.
+  function tightenMate(ev,pv,endsInWin){
+    if(!ev||(ev.kind!=='mate'&&ev.kind!=='mated')) return ev;
+    if(!endsInWin||!pv||!pv.length||pv.length>=ev.plies) return ev;
+    return {kind:ev.kind,plies:pv.length,
+      text:(ev.kind==='mate'?'+M':'-M')+pv.length};
+  }
   function evalText(ev){
     if(!ev) return '未確定';
     if(ev.kind==='mate') return '+M'+ev.plies+'（'+ev.plies+'手以内に必ず勝てる）';
@@ -194,7 +209,7 @@
     }
     return pv;
   }
-  const api={parseEvalToken,score,negate,statusOf,parseSearch,gradeMove,positionKey,extendPv,
+  const api={parseEvalToken,score,negate,statusOf,parseSearch,gradeMove,positionKey,extendPv,tightenMate,
     BOUNDARIES,ENGINE_VERSION,evalText,mergeResearched,serializeCache,deserializeCache,
     CACHE_MAX_ENTRIES,CACHE_MAX_CHARS};
   if(typeof module!=='undefined'&&module.exports) module.exports=api; else root.Analysis=api;

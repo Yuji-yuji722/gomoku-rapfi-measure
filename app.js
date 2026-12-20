@@ -273,8 +273,9 @@ function statusText(){
       Math.round((Date.now()-thinkStart)/1000)+'秒（予算'+(pending.budget||playBudget()).toLocaleString()+'局面）';
     if(thinkInfo){ const p=[];
       if(thinkInfo.depth!=null) p.push('深さ'+thinkInfo.depth);
-      if(thinkInfo.eval!=null){ const mm=/^([+-])M(\d+)$/.exec(thinkInfo.eval);
-        p.push(mm?'評価'+thinkInfo.eval+'（'+mm[2]+'手以内に必ず'+(mm[1]==='+'?'勝てる':'負ける')+'）':'評価'+thinkInfo.eval); }
+      if(thinkInfo.eval!=null){ const ev=tightenedEval(
+          Analysis.parseEvalToken(thinkInfo.eval),thinkInfo.pv,state.moves.length);
+        p.push('評価'+(ev?Analysis.evalText(ev):thinkInfo.eval)); }
       if(thinkInfo.nodes!=null) p.push(thinkInfo.nodes.toLocaleString()+'局面');
       if(thinkInfo.pv) p.push('読み筋 '+thinkInfo.pv.slice(0,8).map(m=>Rules.coordName(m.x,m.y)).join(' '));
       if(p.length) s+='（'+p.join('、')+'）'; }
@@ -517,6 +518,12 @@ $('viewLatest').onclick=()=>{ viewUpTo=null; replay=null; $('replayCtl').style.d
 // Scope is human-human only, so AI thinking in other modes is untouched.
 let rtOn=false, rtPaused=false, rt=null;
 // rt: {key,pv,eval,depth,nodes,done,started,budgetValue,movesLen}
+// Mate number is an engine upper bound; once the shown PV reaches five
+// in fewer moves, display that length instead (never a larger number
+// than the line on screen).
+function tightenedEval(ev,pv,base){
+  return Analysis.tightenMate(ev,pv,!!(pv&&pv.length&&pvEndsInWin(base,pv)));
+}
 function rtBudgetValue(){ return ($('rtBudget')&&$('rtBudget').value)||'500000'; }
 function rtDisplayMode(){
   return Realtime.normalizeDisplayMode($('rtDisplay')&&$('rtDisplay').value);
@@ -544,7 +551,7 @@ function syncRealtimeUI(){
   if(!rt||rt.key!==currentRtKey()){
     info.textContent='リアルタイム分析（'+budgetLabel+'）：調べている…'; return; }
   const parts=[(rt.movesLen%2===0?'黒':'白')+'の手番'];
-  if(rt.eval) parts.push('評価 '+Analysis.evalText(rt.eval));
+  if(rt.eval) parts.push('評価 '+Analysis.evalText(tightenedEval(rt.eval,rt.pv,rt.movesLen)));
   if(rt.depth!=null) parts.push('深さ'+rt.depth);
   if(rt.nodes!=null) parts.push(rt.nodes.toLocaleString()+'局面');
   const disp=rtDisplayMode();
@@ -598,7 +605,7 @@ async function extendRealtimePv(){
         return Analysis.parseSearch(r.lines||[]).bestMove;
       }});
     if(!rt||rt.key!==key) return;
-    rt.pv=extended; rt.extendedSig=(pvEndsInWin(base,extended)||!rtPaused)?sig:null;
+    rt.pv=extended; rt.eval=tightenedEval(rt.eval,extended,base); rt.extendedSig=(pvEndsInWin(base,extended)||!rtPaused)?sig:null;
     rt.extendNote=pvEndsInWin(base,extended)?
       '読み筋を最後まで調べた（'+extended.length+'手）':
       '読み筋の続きを調べ切れなかった（'+extended.length+'手まで）';
@@ -821,9 +828,10 @@ function evalText(ev){ return Analysis.evalText(ev); }
 // 5.5: candidate display. MultiPV evals mix depths -> label as 目安 with depth.
 // After single-position analysis, top candidates are re-searched at equal
 // budget each, so their evals are same-condition comparisons.
-function candidateLine(entry){
+function candidateLine(entry,base){
   const s=entry.search;
-  const fmt=c=>Rules.coordName(c.move.x,c.move.y)+' '+evalText(c.eval)+
+  const fmt=c=>Rules.coordName(c.move.x,c.move.y)+' '+
+    evalText(base==null?c.eval:tightenedEval(c.eval,c.pv,base))+
     (c.depth!=null?'（深さ'+c.depth+'）':'');
   if(entry.researched&&entry.researched.results.length){
     const merged=Analysis.mergeResearched(s.candidates,entry.researched.results);
@@ -924,9 +932,14 @@ function renderAnalysis(){
   const bestPvShown=(typeof pvExtendCache!=='undefined'&&pvExtendCache.get(extKey))||s.bestPv;
   const bestPvNote=(typeof Realtime!=='undefined'&&Realtime.matePvIncomplete(s.bestEval,bestPvShown,
     pvEndsInWin(i,bestPvShown||[])))?' …（続きは再生で最後まで調べる）':'';
+  const actualPvRaw=[m].concat(g.after.search.bestPv||[]);
+  const actualPvShown=(typeof pvExtendCache!=='undefined'&&
+    pvExtendCache.get(i+'|'+actualPvRaw.map(p=>p.x+','+p.y).join(';')))||actualPvRaw;
+  const bestEvalShown=tightenedEval(s.bestEval,bestPvShown,i);
+  const actualEvalShown=tightenedEval(g.actualEval,actualPvShown,i);
   const expl=Explain.explainMove({rule:state.rule,moves:state.moves.slice(0,i),
-    moveIndex:i,actualMove:m,bestMove:s.bestMove,bestEval:s.bestEval,
-    actualEval:g.actualEval,grade:g.grade,loss:g.loss,reason:g.reason,
+    moveIndex:i,actualMove:m,bestMove:s.bestMove,bestEval:bestEvalShown,
+    actualEval:actualEvalShown,grade:g.grade,loss:g.loss,reason:g.reason,
     provisional:g.provisional,candidates:candForExplain,bestPv:bestPvShown,
     opponentReply:g.after.search.bestMove,opponentPv:g.after.search.bestPv,
     depth:s.depth,budget:g.before.budget});
@@ -938,9 +951,9 @@ function renderAnalysis(){
   } else {
     lines=[header,
     '最善手：'+(s.bestMove?Rules.coordName(s.bestMove.x,s.bestMove.y):'?')+
-      '　評価値（着手側視点）：最善 '+evalText(s.bestEval)+'／実際 '+evalText(g.actualEval)+
+      '　評価値（着手側視点）：最善 '+evalText(bestEvalShown)+'／実際 '+evalText(actualEvalShown)+
       '　差 '+(g.loss==null?'?':g.loss),
-    candidateLine(g.before),
+    candidateLine(g.before,i),
     '最善手の読み筋：'+(bestPvShown?bestPvShown.map(p=>Rules.coordName(p.x,p.y)).join(' '):'')+bestPvNote,
     '実際の着手への相手の最善応手：'+(g.after.search.bestMove?
       Rules.coordName(g.after.search.bestMove.x,g.after.search.bestMove.y):'（対局終了）'),
@@ -950,10 +963,10 @@ function renderAnalysis(){
   const rb=document.createElement('div');
   const b1=document.createElement('button'); b1.textContent='最善手の読み筋を再生';
   b1.onclick=async()=>{ const pv=await maybeExtendPv(i,s.bestPv||[],s.bestEval);
-    startReplay(i,pv); };
+    renderAnalysis(); startReplay(i,pv); };
   const b2=document.createElement('button'); b2.textContent='実際の着手の後の読み筋を再生';
   b2.onclick=async()=>{ const pv=await maybeExtendPv(i,[m].concat(g.after.search.bestPv||[]),g.actualEval);
-    startReplay(i,pv); };
+    renderAnalysis(); startReplay(i,pv); };
   rb.appendChild(b1); rb.appendChild(b2);
   if(typeof Learning!=='undefined'){
     if(Learning.isMistakeGrade(g.grade)){
