@@ -28,7 +28,7 @@ function engineSearch(nodes){
   return new Promise(resolve=>{
     const color=Game.turnColor(state);
     const own=[],opp=[];
-    const drawMoves=replay?state.moves.slice(0,replay.base).concat(replay.moves.slice(0,replay.idx)):state.moves;
+    const drawMoves=BoardView.displayedMoves(state.moves,viewUpTo,replay);
   drawMoves.forEach((m,i)=>{ ((i%2===0?Rules.BLACK:Rules.WHITE)===color?own:opp).push([m.x,m.y]); });
     lastBest=null; thinkInfo=null; pending={id:++searchSeq,resolve,kind:'play'};
     startThinkUI();
@@ -124,7 +124,7 @@ function draw(){
     ctx.fillText(String(15-i),pad-step*0.62,pad+i*step+step*0.15); }
   [3,7,11].forEach(x=>[3,7,11].forEach(y=>{ctx.beginPath();ctx.arc(pad+x*step,pad+y*step,step*0.09,0,7);ctx.fill();}));
   // forbidden points (renju, black to move or opening black stone)
-  if(!replay&&state.rule==='renju'&&state.phase!=='finished'&&Game.turnColor(state)===Rules.BLACK){
+  if(!replay&&viewUpTo==null&&state.rule==='renju'&&state.phase!=='finished'&&Game.turnColor(state)===Rules.BLACK){
     const board=Rules.boardFromMoves(state.moves);
     ctx.strokeStyle='#c00'; ctx.lineWidth=2;
     for(const p of Rules.forbiddenPoints(board)){
@@ -163,11 +163,12 @@ function render(){
 function save(){ try{ localStorage.setItem('gomoku-state',JSON.stringify(state)); }catch(e){} }
 function newGameFromUI(){
   state=Game.newGame({rule:$('rule').value,opening:$('opening').value,mode:$('mode').value,humanSide:$('side').value});
+  viewUpTo=null; replay=null; anaSelected=null; $('replayCtl').style.display='none';
   statusMsg=''; save(); render(); maybeAI();
 }
 $('new').onclick=newGameFromUI;
 $('rematch').onclick=newGameFromUI;
-$('undo').onclick=()=>{ if(pending) return; const r=Game.undo(state); if(state.provisional) state.provisional=state.provisional.filter(i=>i<state.moves.length);
+$('undo').onclick=()=>{ if(pending) return; viewUpTo=null; replay=null; $('replayCtl').style.display='none'; const r=Game.undo(state); if(state.provisional) state.provisional=state.provisional.filter(i=>i<state.moves.length);
   statusMsg=r.ok?'':r.reason; save(); render(); };
 $('resign').onclick=()=>{ if(state.phase==='finished')return;
   const actor=state.mode==='ai'?'A':(Game.actorToPlace(state)||Game.actorToChoose(state));
@@ -178,11 +179,12 @@ document.querySelectorAll('#choice button').forEach(b=>b.onclick=()=>{
 $('export').onclick=()=>{ $('kifuText').value=Game.formatKifu(state); $('kifuText').select(); };
 $('import').onclick=()=>{ const r=Game.parseKifu($('kifuText').value);
   if(!r.ok){ statusMsg='読み込み失敗：'+r.reason; render(); return; }
-  state=r.state; $('rule').value=state.rule; $('opening').value=state.opening;
+  state=r.state; viewUpTo=null; replay=null; anaSelected=null; $('replayCtl').style.display='none'; $('rule').value=state.rule; $('opening').value=state.opening;
   $('mode').value=state.mode; $('side').value=state.humanSide;
   statusMsg='棋譜を読み込んだ'; save(); render(); maybeAI(); };
 $('board').addEventListener('click',ev=>{
   if(pending||analyzing||replay||!state) return;
+  if(viewUpTo!=null&&viewUpTo<state.moves.length){ statusMsg='棋譜の途中を表示中。最新局面に戻るには「最新局面」ボタンを押す'; render(); return; }
   const actor=Game.actorToPlace(state); if(!actor) return;
   if(state.mode==='ai'&&actor!=='A') return;
   const cv=$('board'), rect=cv.getBoundingClientRect();
@@ -194,8 +196,11 @@ $('board').addEventListener('click',ev=>{
   statusMsg=r.ok?'':r.reason; save(); render(); if(r.ok) maybeAI();
 });
 window.addEventListener('resize',draw);
+$('viewLatest').onclick=()=>{ viewUpTo=null; replay=null; $('replayCtl').style.display='none'; render(); scrollBoardIntoView(); };
 // ---- Move analysis (Phase 5) ----
 let analyzing=false, anaStopFlag=false, replay=null, anaSelected=null;
+let viewUpTo=null; // 5.4: board shows position after this many moves (null=latest)
+function scrollBoardIntoView(){ const cv=$('board'); if(cv&&cv.scrollIntoView) cv.scrollIntoView({behavior:'smooth',block:'start'}); }
 let anaLevel='beginner'; // 6.1 explanation level
 try{ const lv=localStorage.getItem('gomoku-ana-level');
   if(lv==='advanced'||lv==='beginner') anaLevel=lv; }catch(e){}
@@ -289,7 +294,7 @@ function renderAnalysis(){
     const g=moveGrade(i,WHOLE_BUDGET);
     const b=document.createElement('button');
     b.textContent=(i+1)+' '+(i%2===0?'黒':'白')+' '+Rules.coordName(m.x,m.y)+(g?' '+g.grade:'');
-    b.onclick=()=>{ anaSelected=i; renderAnalysis(); };
+    b.onclick=()=>{ anaSelected=i; viewUpTo=i+1; replay=null; $('replayCtl').style.display='none'; render(); scrollBoardIntoView(); };
     if(anaSelected===i) b.style.background='#e8d9a8';
     list.appendChild(b);
   });
@@ -335,8 +340,8 @@ function renderAnalysis(){
 }
 function startReplay(base,moves){
   if(!moves.length) return;
-  replay={base,moves,idx:0};
-  $('replayCtl').style.display=''; updateReplay();
+  replay=BoardView.startReplay(base,moves); // first PV move shown at once
+  $('replayCtl').style.display=''; updateReplay(); scrollBoardIntoView();
 }
 function updateReplay(){
   $('replayInfo').textContent='読み筋 '+replay.idx+'/'+replay.moves.length+'手'+
@@ -345,7 +350,7 @@ function updateReplay(){
 }
 $('replayFwd').onclick=()=>{ if(replay&&replay.idx<replay.moves.length){replay.idx++;updateReplay();} };
 $('replayBack').onclick=()=>{ if(replay&&replay.idx>0){replay.idx--;updateReplay();} };
-$('replayExit').onclick=()=>{ replay=null; $('replayCtl').style.display='none'; render(); };
+$('replayExit').onclick=()=>{ replay=null; $('replayCtl').style.display='none'; viewUpTo=(anaSelected!=null?anaSelected+1:null); render(); };
 async function runWholeAnalysis(){
   if(analyzing||pending) return;
   if(!workerReady){ $('anaProgress').textContent='エンジン再読み込み中。準備ができたら自動で再開する…';
