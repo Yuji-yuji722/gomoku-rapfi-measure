@@ -1,7 +1,13 @@
 // Play UI. GPL-3.0-or-later.
 'use strict';
 const $=id=>document.getElementById(id);
-const AI_NODES=2000000, CHOICE_NODES=100000; // play: 2M nodes; swap2 colour choice: 100k
+const CHOICE_NODES=100000; // swap2 colour choice: 100k
+// 4/9: play budget freely changeable anytime (incl. mid-game), default 2M,
+// persisted; a change during AI thinking applies from the next AI move.
+function playBudget(){
+  const v=Math.floor(+($('playBudget')&&$('playBudget').value));
+  return (isFinite(v)&&v>=1000)?v:2000000;
+}
 // 7.3: taraguchi opening budget, freely changeable, default 2M, persisted
 function openingBudget(){
   const v=Math.floor(+($('openingBudget')&&$('openingBudget').value));
@@ -35,7 +41,7 @@ function engineSearch(nodes){
     const color=Game.turnColor(state);
     const own=[],opp=[];
     state.moves.forEach((m,i)=>{ ((i%2===0?Rules.BLACK:Rules.WHITE)===color?own:opp).push([m.x,m.y]); });
-    lastBest=null; thinkInfo=null; pending={id:++searchSeq,resolve,kind:'play'};
+    lastBest=null; thinkInfo=null; pending={id:++searchSeq,resolve,kind:'play',budget:nodes};
     startThinkUI();
     worker.postMessage({type:'search',id:pending.id,rule:state.rule==='renju'?4:0,nodes,own,opp});
   });
@@ -179,7 +185,7 @@ async function maybeAI(){
   }
   const place=Game.actorToPlace(state), choose=Game.actorToChoose(state);
   if(place==='B'){
-    const nodes=(state.phase==='play')?AI_NODES:CHOICE_NODES;
+    const nodes=(state.phase==='play')?playBudget():CHOICE_NODES;
     const r=await engineSearch(nodes);
     const m=/(\d+),(\d+)/.exec(r.move||'');
     const mv=m?{x:+m[1],y:+m[2]}:firstLegal();
@@ -214,7 +220,7 @@ function actorName(a){
 }
 function statusText(){
   if(!workerReady&&state.mode==='ai') return 'エンジン読み込み中…（初回は約40MBの読み込みがある）';
-  if(pending){ let s='AI考え中… '+Math.round((Date.now()-thinkStart)/1000)+'秒';
+  if(pending){ let s='AI考え中… '+Math.round((Date.now()-thinkStart)/1000)+'秒（予算'+(pending.budget||playBudget()).toLocaleString()+'局面）';
     if(thinkInfo){ const p=[];
       if(thinkInfo.depth!=null) p.push('深さ'+thinkInfo.depth);
       if(thinkInfo.eval!=null){ const mm=/^([+-])M(\d+)$/.exec(thinkInfo.eval);
@@ -304,7 +310,8 @@ function render(){
     '直近のAI探索：'+lastSearch.move+'、予算'+lastSearch.budget.toLocaleString()+'局面'+
     (lastSearch.nodes!=null?'、実探索'+lastSearch.nodes.toLocaleString()+'局面':'')+
     (lastSearch.wallMs!=null?'、'+(lastSearch.wallMs/1000).toFixed(1)+'秒':'')+
-    (lastSearch.provisional?'、暫定手（中断）':'、探索完了'):'';
+    (lastSearch.provisional?'、暫定手（中断）':'、探索完了')+'。対局の探索局面数の設定：'+playBudget().toLocaleString()+'局面（次のAIの手から）':
+    '対局の探索局面数の設定：'+playBudget().toLocaleString()+'局面（次のAIの手から）';
   const choose=Game.actorToChoose(state);
   const showChoice=choose&&(state.mode==='hh'||choose==='A')&&state.phase!=='taraDecide'&&state.phase!=='taraChoose';
   $('choice').style.display=showChoice?'':'none';
@@ -338,6 +345,12 @@ document.querySelectorAll('#taraChoice button').forEach(b=>b.onclick=()=>{
     b.dataset.tara==='swap'?'スワップした':''):r.reason;
   save(); render(); maybeAI(); });
 $('opening').onchange=()=>{ if($('opening').value!=='free') $('rule').value='renju'; };
+$('playBudget').onchange=()=>{
+  try{ localStorage.setItem('gomoku-play-budget',String(playBudget())); }catch(e){}
+  $('playBudget').value=playBudget();
+  statusMsg=pending?'対局の探索局面数を'+playBudget().toLocaleString()+'局面に変えた。考え中の手はそのまま、次のAIの手から使う'
+    :'対局の探索局面数を'+playBudget().toLocaleString()+'局面に変えた。次のAIの手から使う';
+  render(); };
 $('openingBudget').onchange=()=>{
   try{ localStorage.setItem('gomoku-opening-budget',String(openingBudget())); }catch(e){}
   $('openingBudget').value=openingBudget(); };
@@ -635,6 +648,8 @@ $('anaPosition').onclick=async()=>{
   }catch(e){}
   if(!restored) state=Game.newGame({rule:'freestyle',opening:'free',mode:'ai',humanSide:'black'});
   $('anaLevel').value=anaLevel;
+  try{ const pb=+localStorage.getItem('gomoku-play-budget');
+    if(isFinite(pb)&&pb>=1000) $('playBudget').value=pb; }catch(e){}
   try{ const ob=+localStorage.getItem('gomoku-opening-budget');
     if(isFinite(ob)&&ob>=1000) $('openingBudget').value=ob; }catch(e){}
   loadAnaCache();
