@@ -219,6 +219,12 @@ function actorName(a){
   return a==='A'?'先手側':'後手側';
 }
 function statusText(){
+  if(typeof quiz!=='undefined'&&quiz){
+    const p=quiz.problems[quiz.idx];
+    return '最善手を当てる練習 '+(quiz.idx+1)+'／'+quiz.problems.length+'問：'+
+      (p.moves.length%2===0?'黒':'白')+'の手番。最善と思う場所を盤で選ぶ'+
+      (quiz.answered?'（答え合わせ済み）':'');
+  }
   if(!workerReady&&state.mode==='ai') return 'エンジン読み込み中…（初回は約40MBの読み込みがある）';
   if(pending){ let s='AI考え中… '+Math.round((Date.now()-thinkStart)/1000)+'秒（予算'+(pending.budget||playBudget()).toLocaleString()+'局面）';
     if(thinkInfo){ const p=[];
@@ -264,7 +270,7 @@ function draw(){
     ctx.fillText(String(15-i),geo.numX,pad+i*step+step*0.15); }
   [3,7,11].forEach(x=>[3,7,11].forEach(y=>{ctx.beginPath();ctx.arc(pad+x*step,pad+y*step,step*0.09,0,7);ctx.fill();}));
   // 7.3: allowed range + 10-option candidate markers (latest view only)
-  if(!replay&&viewUpTo==null&&state.opening==='taraguchi'&&state.tara){
+  if(!quiz&&!replay&&viewUpTo==null&&state.opening==='taraguchi'&&state.tara){
     if(state.phase==='taraPlace'){
       const r=Game.taraRadius(state.moves.length+1);
       if(r<99){ ctx.strokeStyle='#06c'; ctx.lineWidth=2.5;
@@ -282,7 +288,7 @@ function draw(){
     }
   }
   // forbidden points (renju, black to move or opening black stone)
-  if(!replay&&viewUpTo==null&&state.rule==='renju'&&state.phase!=='finished'&&Game.turnColor(state)===Rules.BLACK){
+  if(!quiz&&!replay&&viewUpTo==null&&state.rule==='renju'&&state.phase!=='finished'&&Game.turnColor(state)===Rules.BLACK){
     const board=Rules.boardFromMoves(state.moves);
     ctx.strokeStyle='#c00'; ctx.lineWidth=2;
     for(const p of Rules.forbiddenPoints(board)){
@@ -290,7 +296,9 @@ function draw(){
       ctx.beginPath();ctx.moveTo(cx-r,cy-r);ctx.lineTo(cx+r,cy+r);ctx.moveTo(cx+r,cy-r);ctx.lineTo(cx-r,cy+r);ctx.stroke();
     }
   }
-  const drawMoves=BoardView.displayedMoves(state.moves,viewUpTo,replay);
+  const drawMoves=(typeof quiz!=='undefined'&&quiz)?
+    quiz.problems[quiz.idx].moves.concat(quiz.answered&&quiz.tap?[quiz.tap]:[]):
+    BoardView.displayedMoves(state.moves,viewUpTo,replay);
   drawMoves.forEach((m,i)=>{
     const cx=pad+m.x*step, cy=pad+m.y*step, r=step*0.46;
     const g=ctx.createRadialGradient(cx-r*0.3,cy-r*0.3,r*0.1,cx,cy,r);
@@ -301,6 +309,11 @@ function draw(){
     if(i===drawMoves.length-1){ ctx.strokeStyle=replay?'#06c':'#c00'; ctx.lineWidth=2;
       ctx.beginPath(); ctx.arc(cx,cy,r*0.45,0,7); ctx.stroke(); }
   });
+  if(typeof quiz!=='undefined'&&quiz&&quiz.answered&&quiz.problems[quiz.idx].bestMove){
+    const bm=quiz.problems[quiz.idx].bestMove;
+    ctx.strokeStyle='#06c'; ctx.lineWidth=3;
+    ctx.beginPath(); ctx.arc(pad+bm.x*step,pad+bm.y*step,step*0.46,0,7); ctx.stroke();
+  }
   cv._pad=pad; cv._step=step; cv._size=size;
 }
 function render(){
@@ -320,20 +333,21 @@ function render(){
   $('taraChoice').style.display=showTara?'':'none';
   $('taraTen').style.display=state.moves.length===4?'':'none';
   renderAnalysis();
+  if(typeof renderLearning==='function') renderLearning();
 }
 function save(){ try{ localStorage.setItem('gomoku-state',JSON.stringify(state)); }catch(e){} }
 function newGameFromUI(){
   if($('opening').value!=='free') $('rule').value='renju';
   aiTaraMove=null;
   state=Game.newGame({rule:$('rule').value,opening:$('opening').value,mode:$('mode').value,humanSide:$('side').value});
-  viewUpTo=null; replay=null; anaSelected=null; $('replayCtl').style.display='none';
+  viewUpTo=null; replay=null; anaSelected=null; quiz=null; $('replayCtl').style.display='none';
   statusMsg=''; save(); render(); maybeAI();
 }
 $('new').onclick=newGameFromUI;
 $('rematch').onclick=newGameFromUI;
-$('undo').onclick=()=>{ if(pending) return; viewUpTo=null; replay=null; $('replayCtl').style.display='none'; const r=Game.undo(state); if(state.provisional) state.provisional=state.provisional.filter(i=>i<state.moves.length);
+$('undo').onclick=()=>{ if(pending||quiz) return; viewUpTo=null; replay=null; $('replayCtl').style.display='none'; const r=Game.undo(state); if(state.provisional) state.provisional=state.provisional.filter(i=>i<state.moves.length);
   statusMsg=r.ok?'':r.reason; save(); render(); };
-$('resign').onclick=()=>{ if(state.phase==='finished')return;
+$('resign').onclick=()=>{ if(quiz||state.phase==='finished')return;
   const actor=state.mode==='ai'?'A':(Game.actorToPlace(state)||Game.actorToChoose(state));
   Game.resign(state,actor); save(); render(); };
 document.querySelectorAll('#choice button').forEach(b=>b.onclick=()=>{
@@ -357,19 +371,20 @@ $('openingBudget').onchange=()=>{
 $('export').onclick=()=>{ $('kifuText').value=Game.formatKifu(state); $('kifuText').select(); };
 $('import').onclick=()=>{ const r=Game.parseKifu($('kifuText').value);
   if(!r.ok){ statusMsg='読み込み失敗：'+r.reason; render(); return; }
-  state=r.state; viewUpTo=null; replay=null; anaSelected=null; $('replayCtl').style.display='none'; $('rule').value=state.rule; $('opening').value=state.opening;
+  state=r.state; viewUpTo=null; replay=null; anaSelected=null; quiz=null; $('replayCtl').style.display='none'; $('rule').value=state.rule; $('opening').value=state.opening;
   $('mode').value=state.mode; $('side').value=state.humanSide;
   statusMsg='棋譜を読み込んだ'; save(); render(); maybeAI(); };
 $('board').addEventListener('click',ev=>{
   if(pending||analyzing||replay||!state) return;
-  if(viewUpTo!=null&&viewUpTo<state.moves.length){ statusMsg='棋譜の途中を表示中。最新局面に戻るには「最新局面」ボタンを押す'; render(); return; }
-  const actor=Game.actorToPlace(state); if(!actor) return;
-  if(state.mode==='ai'&&actor!=='A') return;
   const cv=$('board'), rect=cv.getBoundingClientRect();
   const px=(ev.clientX-rect.left)*(cv._size/rect.width), py=(ev.clientY-rect.top)*(cv._size/rect.height);
   const x=Math.round((px-cv._pad)/cv._step), y=Math.round((py-cv._pad)/cv._step);
   if(x<0||x>14||y<0||y>14) return;
   if(Math.abs(px-(cv._pad+x*cv._step))>cv._step*0.5||Math.abs(py-(cv._pad+y*cv._step))>cv._step*0.5) return;
+  if(typeof quiz!=='undefined'&&quiz){ answerQuiz(x,y); return; }
+  if(viewUpTo!=null&&viewUpTo<state.moves.length){ statusMsg='棋譜の途中を表示中。最新局面に戻るには「最新局面」ボタンを押す'; render(); return; }
+  const actor=Game.actorToPlace(state); if(!actor) return;
+  if(state.mode==='ai'&&actor!=='A') return;
   const r=Game.applyMove(state,x,y);
   statusMsg=r.ok?'':r.reason; save(); render(); if(r.ok) maybeAI();
 });
@@ -399,7 +414,7 @@ function clearAnaCache(){ anaCache=new Map();
 const WHOLE_BUDGET=500000;
 function anaKey(prefixLen,budget){ return Analysis.positionKey(state.rule,state.moves,prefixLen,budget); }
 function engineAnalyze(prefixLen,budget){ return engineAnalyzeMoves(state.moves.slice(0,prefixLen),budget); }
-function engineAnalyzeMoves(moves,budget,kind){
+function engineAnalyzeMoves(moves,budget,kind,rule){
   return new Promise(resolve=>{
     const prefixLen=moves.length;
     const color=prefixLen%2===0?Rules.BLACK:Rules.WHITE;
@@ -407,7 +422,7 @@ function engineAnalyzeMoves(moves,budget,kind){
     moves.forEach((m,i)=>{
       ((i%2===0?Rules.BLACK:Rules.WHITE)===color?own:opp).push([m.x,m.y]); });
     pending={id:++searchSeq,resolve,kind:kind||'analyze'};
-    worker.postMessage({type:'analyze',id:pending.id,rule:state.rule==='renju'?4:0,
+    worker.postMessage({type:'analyze',id:pending.id,rule:(rule||state.rule)==='renju'?4:0,
       nodes:budget,own,opp});
   });
 }
@@ -485,6 +500,7 @@ function renderAnalysis(){
     b.onclick=()=>{ anaSelected=i; viewUpTo=i+1; replay=null; $('replayCtl').style.display='none'; render(); scrollBoardIntoView(); };
     list.appendChild(b);
   });
+  if(typeof recordAnalysedGame==='function') recordAnalysedGame();
   const det=$('anaDetail');
   if(anaSelected==null||anaSelected>=state.moves.length){ det.textContent=''; return; }
   const i=anaSelected, m=state.moves[i];
@@ -530,7 +546,22 @@ function renderAnalysis(){
   const b2=document.createElement('button'); b2.textContent='実際の着手の後の読み筋を再生';
   b2.onclick=async()=>{ const pv=await maybeExtendPv(i,[m].concat(g.after.search.bestPv||[]),g.actualEval);
     startReplay(i,pv); };
-  rb.appendChild(b1); rb.appendChild(b2); det.appendChild(rb);
+  rb.appendChild(b1); rb.appendChild(b2);
+  if(typeof Learning!=='undefined'){
+    if(Learning.isMistakeGrade(g.grade)){
+      const b3=document.createElement('button'); b3.textContent='この局面から打ち直す';
+      b3.onclick=()=>startPracticeFromMove(i); rb.appendChild(b3);
+    }
+    const b4=document.createElement('button'); b4.textContent='この局面を保存';
+    b4.onclick=()=>savePositionAt(i); rb.appendChild(b4);
+    const b5=document.createElement('button'); b5.textContent='最善手を当てる';
+    b5.onclick=()=>startQuiz([{rule:state.rule,moves:state.moves.slice(0,i),
+      actualMove:m,bestMove:s.bestMove,bestEval:s.bestEval,
+      candidates:s.candidates,grade:g.grade,
+      label:'この対局 '+(i+1)+'手目の前（'+g.grade+'）'}]);
+    rb.appendChild(b5);
+  }
+  det.appendChild(rb);
 }
 
 // 5.4: engine PV is truncated; when a mate within N is claimed, extend the
@@ -639,6 +670,314 @@ $('anaPosition').onclick=async()=>{
   renderAnalysis(); maybeAI();
 };
 
+
+// ---- 7.1 Learning: practice, quiz, saved positions, weakness ----
+let quiz=null; // {problems,idx,answered,tap,result,explLines,preparing}
+let savedPositions=[], learnGames=[], quizScore={total:0,correct:0,exact:0};
+let lastRecordSig='';
+function loadLearning(){
+  if(typeof Learning==='undefined') return;
+  try{ savedPositions=Learning.deserializeSaved(localStorage.getItem('gomoku-saved-positions')); }catch(e){}
+  try{ learnGames=Learning.deserializeGames(localStorage.getItem('gomoku-learn-games')); }catch(e){}
+  try{ const sc=JSON.parse(localStorage.getItem('gomoku-quiz-score'));
+    if(sc&&sc.total!=null) quizScore=sc; }catch(e){}
+}
+function persistSaved(){ try{ localStorage.setItem('gomoku-saved-positions',
+  Learning.serializeSaved(savedPositions)); }catch(e){} }
+function persistGames(){ try{ localStorage.setItem('gomoku-learn-games',
+  Learning.serializeGames(learnGames)); }catch(e){} }
+function persistScore(){ try{ localStorage.setItem('gomoku-quiz-score',
+  JSON.stringify(quizScore)); }catch(e){} }
+function isHumanMove(i){
+  if(state.mode!=='ai') return true;
+  const player=i%2===0?state.blackPlayer:state.whitePlayer;
+  return player==='A';
+}
+// Store this game's analysis (50万/手) for weakness aggregation.
+function recordAnalysedGame(){
+  if(typeof Learning==='undefined'||!state||state.practice) return;
+  const graded=[];
+  for(let i=0;i<state.moves.length;i++){
+    const g=moveGrade(i,WHOLE_BUDGET);
+    if(g) graded.push([i,g]);
+  }
+  if(!graded.length) return;
+  const sig=state.rule+'|'+state.moves.map(m=>m.x+','+m.y).join(';')+'|'+
+    graded.map(([i,g])=>i+':'+g.grade).join(',');
+  if(sig===lastRecordSig) return;
+  lastRecordSig=sig;
+  const entries=graded.map(([i,g])=>({i,grade:g.grade,loss:g.loss,
+    isHuman:isHumanMove(i),actualMove:state.moves[i],
+    bestMove:g.before.search.bestMove,bestEval:g.before.search.bestEval,
+    type:Learning.isMistakeGrade(g.grade)?Learning.classifyMistake({
+      rule:state.rule,moves:state.moves.slice(0,i),moveIndex:i,
+      actualMove:state.moves[i],bestMove:g.before.search.bestMove,
+      bestEval:g.before.search.bestEval,actualEval:g.actualEval,
+      grade:g.grade,reason:g.reason}):null}));
+  learnGames=Learning.upsertGame(learnGames,{date:new Date().toISOString(),
+    rule:state.rule,moves:state.moves.map(m=>({x:m.x,y:m.y})),entries});
+  persistGames();
+}
+function preserveOriginal(){
+  if(state.practice) return; // already practising; keep the first original
+  try{ localStorage.setItem('gomoku-practice-original',JSON.stringify(state)); }catch(e){}
+}
+function hasOriginal(){
+  try{ return !!localStorage.getItem('gomoku-practice-original'); }catch(e){ return false; }
+}
+function startPracticeFromMove(i){
+  if(pending||analyzing) return;
+  preserveOriginal();
+  state=Learning.makePracticeState(state,i);
+  quiz=null; viewUpTo=null; replay=null; anaSelected=null;
+  $('replayCtl').style.display='none';
+  statusMsg=(i+1)+'手目の前の局面から打ち直し。あなたは'+(i%2===0?'黒':'白')+
+    '。元の対局は「元の対局に戻る」で戻せる';
+  save(); render(); maybeAI();
+}
+function startPracticeFromSaved(pos){
+  if(pending||analyzing) return;
+  preserveOriginal();
+  state=Learning.makePracticeFromPosition(pos);
+  quiz=null; viewUpTo=null; replay=null; anaSelected=null;
+  $('replayCtl').style.display='none';
+  $('rule').value=state.rule; $('mode').value='ai'; $('side').value=state.humanSide;
+  statusMsg='保存した局面から打ち直し。あなたは'+(state.moves.length%2===0?'黒':'白')+
+    '。元の対局は「元の対局に戻る」で戻せる';
+  save(); render(); maybeAI();
+}
+function restoreOriginal(){
+  let orig=null;
+  try{ orig=JSON.parse(localStorage.getItem('gomoku-practice-original')); }catch(e){}
+  if(!orig||!orig.moves){ statusMsg='戻せる元の対局がない'; render(); return; }
+  try{ localStorage.removeItem('gomoku-practice-original'); }catch(e){}
+  state=orig; quiz=null; viewUpTo=null; replay=null; anaSelected=null;
+  $('replayCtl').style.display='none';
+  $('rule').value=state.rule; $('opening').value=state.opening;
+  $('mode').value=state.mode; $('side').value=state.humanSide;
+  statusMsg='元の対局に戻った';
+  save(); render(); maybeAI();
+}
+function savePositionAt(prefix){
+  const entry=anaCache.get(anaKey(prefix,WHOLE_BUDGET))||
+    anaCache.get(anaKey(prefix,+$('anaBudget').value));
+  const g=prefix<state.moves.length?
+    (moveGrade(prefix,WHOLE_BUDGET)||moveGrade(prefix,+$('anaBudget').value)):null;
+  const memo=($('learnMemo')&&$('learnMemo').value||'').trim();
+  const label=memo||(prefix<state.moves.length?
+    (prefix+1)+'手目の前'+(g?'（'+g.grade+'）':''):
+    '現在の局面（'+prefix+'手まで）');
+  savedPositions.push(Learning.makeSavedPosition({
+    id:Date.now()+'-'+Math.floor(Math.random()*1e6),
+    date:new Date().toISOString(),label,rule:state.rule,
+    moves:state.moves.slice(0,prefix),
+    bestMove:entry?entry.search.bestMove:null,
+    bestEval:entry?entry.search.bestEval:null,
+    candidates:entry?entry.search.candidates:null,
+    actualMove:state.moves[prefix]||null,grade:g?g.grade:null}));
+  savedPositions=savedPositions.slice(-Learning.SAVED_MAX);
+  persistSaved();
+  if($('learnMemo')) $('learnMemo').value='';
+  statusMsg='局面を保存した：'+label;
+  render();
+}
+function startQuiz(problems){
+  if(pending||analyzing) return;
+  const list=(problems||[]).filter(p=>p&&p.moves&&p.moves.length<225);
+  if(!list.length){ statusMsg='練習問題がない。分析した悪手や保存した局面から作る'; render(); return; }
+  quiz={problems:list,idx:0,answered:false,tap:null,result:null,explLines:[],preparing:false};
+  viewUpTo=null; replay=null; $('replayCtl').style.display='none';
+  statusMsg='最善手を当てる練習を始めた';
+  render(); prepareQuiz();
+}
+async function prepareQuiz(){
+  if(!quiz) return;
+  const p=quiz.problems[quiz.idx];
+  if(p.bestMove||!workerReady) { render(); return; }
+  quiz.preparing=true; render();
+  analyzing=true;
+  const budget=+$('anaBudget').value;
+  const r=await engineAnalyzeMoves(p.moves,budget,'analyze',p.rule);
+  analyzing=false;
+  if(!quiz) return;
+  quiz.preparing=false;
+  if(!r.interrupted){
+    const search=Analysis.parseSearch(r.lines||[]);
+    p.bestMove=search.bestMove; p.bestEval=search.bestEval;
+    p.candidates=search.candidates;
+    if(p.savedId){ const sp=savedPositions.find(q=>q.id===p.savedId);
+      if(sp){ sp.bestMove=p.bestMove; sp.bestEval=p.bestEval;
+        sp.candidates=p.candidates; persistSaved(); } }
+  }
+  render();
+}
+async function answerQuiz(x,y){
+  if(!quiz||quiz.answered||quiz.preparing||analyzing) return;
+  const p=quiz.problems[quiz.idx];
+  const board=Rules.boardFromMoves(p.moves);
+  const color=p.moves.length%2===0?Rules.BLACK:Rules.WHITE;
+  const ev=Rules.evaluateMove(board,x,y,color,p.rule);
+  if(!ev.legal){
+    statusMsg=ev.forbidden?('禁手（'+ev.reason+'）で置けない'):ev.reason;
+    render(); return;
+  }
+  if(!p.bestMove){ statusMsg='最善手を調べている。少し待つ'; render(); return; }
+  const tap={x,y};
+  let tapEval=null;
+  const cand=(p.candidates||[]).find(c=>c.move.x===x&&c.move.y===y);
+  if(cand) tapEval=cand.eval;
+  if(!tapEval&&!(p.bestMove.x===x&&p.bestMove.y===y)){
+    if(!workerReady){ statusMsg='エンジン再読み込み中。準備ができてから答える'; render(); return; }
+    analyzing=true; statusMsg='答えを調べている…'; render();
+    const budget=+$('anaBudget').value;
+    const r=await engineAnalyzeMoves(p.moves.concat([tap]),budget,'analyze',p.rule);
+    analyzing=false;
+    if(!quiz) return;
+    if(r.interrupted){ statusMsg='調べるのを中断した。もう一度選ぶ'; render(); return; }
+    tapEval=Analysis.negate(Analysis.parseSearch(r.lines||[]).bestEval);
+  }
+  const result=Learning.judgeAnswer({tap,bestMove:p.bestMove,
+    bestEval:p.bestEval,tapEval});
+  quiz.answered=true; quiz.tap=tap; quiz.result=result;
+  quizScore=Learning.updateScore(quizScore,result); persistScore();
+  const expl=Explain.explainMove({rule:p.rule,moves:p.moves,
+    moveIndex:p.moves.length,actualMove:tap,bestMove:p.bestMove,
+    bestEval:p.bestEval,actualEval:tapEval,grade:result.grade,
+    loss:result.loss,reason:result.reason,candidates:p.candidates});
+  quiz.explLines=expl.beginner;
+  statusMsg=result.exact?'正解。最善手と一致した':
+    result.correct?'正解。最善手とほぼ同じ評価の手':'不正解。最善手は青い輪の場所';
+  render();
+}
+function quizProblemsFromAll(){
+  const out=[];
+  for(let i=0;i<state.moves.length;i++){
+    if(!isHumanMove(i)) continue;
+    const g=moveGrade(i,WHOLE_BUDGET)||moveGrade(i,+$('anaBudget').value);
+    if(g&&Learning.isMistakeGrade(g.grade))
+      out.push({rule:state.rule,moves:state.moves.slice(0,i),
+        actualMove:state.moves[i],bestMove:g.before.search.bestMove,
+        bestEval:g.before.search.bestEval,candidates:g.before.search.candidates,
+        grade:g.grade,label:'この対局 '+(i+1)+'手目の前（'+g.grade+'）'});
+  }
+  for(const sp of savedPositions)
+    out.push({rule:sp.rule,moves:sp.moves,actualMove:sp.actualMove,
+      bestMove:sp.bestMove,bestEval:sp.bestEval,candidates:sp.candidates,
+      grade:sp.grade,savedId:sp.id,label:'保存した局面：'+sp.label});
+  return out;
+}
+function renderLearning(){
+  const box=$('learnWeak'); if(!box||typeof Learning==='undefined') return;
+  // weakness summary (actual analysed data only, sample size stated)
+  const agg=Learning.aggregateWeakness(learnGames);
+  const lines=[];
+  if(!agg.moveCount){
+    lines.push('弱点の集計：分析した自分の手がまだない。「最初から（50万/手）」で分析すると、ここに集計が出る。');
+  } else {
+    const gc=agg.gradeCounts;
+    lines.push('弱点の集計（分析済み'+agg.gameCount+'対局、自分の手'+agg.moveCount+'手）');
+    lines.push('最善手'+(gc['最善手']||0)+'、好手'+(gc['好手']||0)+'、普通'+(gc['普通']||0)+
+      '、疑問手'+(gc['疑問手']||0)+'、悪手'+(gc['悪手']||0)+'、敗着'+(gc['敗着']||0)+
+      (agg.avgLoss!=null?'。最善手との差の平均 '+agg.avgLoss:''));
+    const ph=['序盤','中盤','終盤'].filter(k=>agg.phaseMoves[k])
+      .map(k=>k+'は'+agg.phaseMoves[k]+'手中'+(agg.phaseMistakes[k]||0)+'手が疑問手以下');
+    if(ph.length) lines.push(ph.join('、')+'（序盤は10手目まで、中盤は30手目まで）');
+    const types=Object.entries(agg.typeCounts).sort((a,b)=>b[1]-a[1]);
+    if(types.length)
+      lines.push('疑問手以下の内訳：'+types.map(([t,c])=>t+' '+c+'手').join('、'));
+    if(agg.topType&&agg.mistakeCount>=3)
+      lines.push('いちばん多いのは「'+agg.topType.type+'」（'+agg.topType.count+
+        '手）。「苦手な型の練習」でこの型の問題を解ける。');
+    else if(agg.mistakeCount)
+      lines.push('疑問手以下はまだ'+agg.mistakeCount+'手で、型の結論を出すには少ない。');
+    if(agg.recent.length>1)
+      lines.push('最近の対局との比較：'+agg.recent.map(r=>
+        (r.date||'').slice(0,10)+' '+r.moves+'手、疑問手以下'+r.mistakes+'手'+
+        (r.avgLoss!=null?'、差の平均'+r.avgLoss:'')).join('／'));
+  }
+  box.textContent=lines.join('\n');
+  const sc=$('learnScore');
+  if(sc) sc.textContent='最善手を当てる練習の成績：'+quizScore.total+'問中'+
+    quizScore.correct+'問正解（最善手と一致 '+quizScore.exact+'問）';
+  const qi=$('quizInfo');
+  if(qi){
+    if(!quiz) qi.textContent='';
+    else{
+      const p=quiz.problems[quiz.idx];
+      const ql=['練習 '+(quiz.idx+1)+'／'+quiz.problems.length+'問：'+(p.label||'')+
+        '。'+(p.moves.length%2===0?'黒':'白')+'の手番'];
+      if(quiz.preparing) ql.push('最善手を調べている…');
+      else if(!quiz.answered) ql.push('最善と思う場所を盤で選ぶ。');
+      else{
+        ql.push('あなたの答え '+Rules.coordName(quiz.tap.x,quiz.tap.y)+'：'+
+          quiz.result.grade+(quiz.result.correct?'（正解）':'（不正解）')+
+          '。最善手は'+Rules.coordName(p.bestMove.x,p.bestMove.y)+'（青い輪）');
+        ql.push(...quiz.explLines);
+      }
+      qi.textContent=ql.join('\n');
+    }
+  }
+  const qn=$('quizNext'),qe=$('quizEnd');
+  if(qn) qn.style.display=quiz&&quiz.answered&&quiz.idx+1<quiz.problems.length?'':'none';
+  if(qe) qe.style.display=quiz?'':'none';
+  const rb=$('restoreOriginal');
+  if(rb) rb.style.display=hasOriginal()?'':'none';
+  const list=$('savedList');
+  if(list){
+    list.innerHTML='';
+    if(!savedPositions.length){
+      const d=document.createElement('div');
+      d.textContent='保存した局面はまだない。';
+      list.appendChild(d);
+    }
+    savedPositions.slice().reverse().forEach(sp=>{
+      const row=document.createElement('div'); row.className='savedRow';
+      const t=document.createElement('span');
+      t.textContent=sp.label+'（'+(sp.rule==='renju'?'連珠':'禁手なし')+'、'+
+        sp.moves.length+'手まで、次は'+(sp.moves.length%2===0?'黒':'白')+'）';
+      row.appendChild(t);
+      const b1=document.createElement('button'); b1.textContent='開いて打ち直す';
+      b1.onclick=()=>startPracticeFromSaved(sp); row.appendChild(b1);
+      const b2=document.createElement('button'); b2.textContent='練習';
+      b2.onclick=()=>startQuiz([{rule:sp.rule,moves:sp.moves,
+        actualMove:sp.actualMove,bestMove:sp.bestMove,bestEval:sp.bestEval,
+        candidates:sp.candidates,grade:sp.grade,savedId:sp.id,
+        label:'保存した局面：'+sp.label}]); row.appendChild(b2);
+      const b3=document.createElement('button'); b3.textContent='削除';
+      b3.onclick=()=>{ savedPositions=savedPositions.filter(q=>q.id!==sp.id);
+        persistSaved(); render(); }; row.appendChild(b3);
+      list.appendChild(row);
+    });
+  }
+}
+if($('learnSave')) $('learnSave').onclick=()=>{
+  savePositionAt(anaSelected!=null?anaSelected:state.moves.length); };
+if($('learnQuiz')) $('learnQuiz').onclick=()=>startQuiz(quizProblemsFromAll());
+if($('learnWeakQuiz')) $('learnWeakQuiz').onclick=()=>{
+  const agg=Learning.aggregateWeakness(learnGames);
+  if(!agg.topType){ statusMsg='苦手な型の集計がまだない。先に対局を分析する'; render(); return; }
+  startQuiz(Learning.problemsOfType(learnGames,agg.topType.type)); };
+if($('quizNext')) $('quizNext').onclick=()=>{
+  if(!quiz||quiz.idx+1>=quiz.problems.length) return;
+  quiz.idx++; quiz.answered=false; quiz.tap=null; quiz.result=null; quiz.explLines=[];
+  statusMsg=''; render(); prepareQuiz(); };
+if($('quizEnd')) $('quizEnd').onclick=()=>{
+  quiz=null; statusMsg='練習を終えた'; render(); };
+if($('restoreOriginal')) $('restoreOriginal').onclick=restoreOriginal;
+if($('savedExport')) $('savedExport').onclick=()=>{
+  $('kifuText').value=JSON.stringify(savedPositions,null,1);
+  $('kifuText').select();
+  statusMsg='保存した局面を下の欄に書き出した'; render(); };
+if($('savedImport')) $('savedImport').onclick=()=>{
+  const list=Learning.deserializeSaved($('kifuText').value);
+  if(!list.length){ statusMsg='読み込める保存局面がない'; render(); return; }
+  const ids=new Set(savedPositions.map(p=>p.id));
+  let added=0;
+  for(const p of list) if(!ids.has(p.id)){ savedPositions.push(p); added++; }
+  savedPositions=savedPositions.slice(-Learning.SAVED_MAX);
+  persistSaved();
+  statusMsg='保存した局面を'+added+'件読み込んだ'; render(); };
+
 // restore autosave or start default
 (function(){
   let restored=false;
@@ -652,7 +991,7 @@ $('anaPosition').onclick=async()=>{
     if(isFinite(pb)&&pb>=1000) $('playBudget').value=pb; }catch(e){}
   try{ const ob=+localStorage.getItem('gomoku-opening-budget');
     if(isFinite(ob)&&ob>=1000) $('openingBudget').value=ob; }catch(e){}
-  loadAnaCache();
+  loadAnaCache(); loadLearning();
   startWorker(); render();
 })();
 

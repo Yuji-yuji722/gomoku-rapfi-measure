@@ -32,6 +32,11 @@ button:disabled{opacity:.45;cursor:default}
 #anaList button.selected{background:#e8d9a8;border-color:#8a6b3f;box-shadow:inset 0 0 0 2px #8a6b3f;font-weight:700}
 #anaDetail{background:#fbf7ec;border:1px solid #ddd0b4;border-radius:10px;padding:12px 14px;font-size:14.5px;line-height:1.75;white-space:pre-wrap;min-height:3em}
 #anaDetail button{margin:10px 8px 2px 0}
+.learnBox:empty{display:none}
+.learnBox{background:#fbf7ec;border:1px solid #ddd0b4;border-radius:10px;padding:12px 14px;font-size:14.5px;line-height:1.75;white-space:pre-wrap;margin:8px 0}
+.savedRow{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin:6px 0;font-size:14px}
+.savedRow button{min-height:38px;padding:6px 10px;font-size:14px}
+#learnMemo{font-size:15px;min-height:42px;padding:8px;border-radius:8px;border:1px solid #b8a888;background:#fffdf7;flex:1;min-width:140px}
 #replayInfo{font-size:14px;color:#55483a}
 textarea{width:100%;height:90px;font-size:13px;border:1px solid #b8a888;border-radius:8px;padding:8px;background:#fffdf7}
 .note{font-size:12.5px;color:#6b5d4b;line-height:1.6}
@@ -97,6 +102,27 @@ select,button{min-height:46px}
 <div id="anaProgress" class="note"></div>
 <div id="anaList"></div>
 <div id="anaDetail"></div>
+<h3 style="margin-top:18px">学習</h3>
+<div class="controls">
+<input id="learnMemo" type="text" placeholder="局面のメモ（任意）">
+<button id="learnSave">局面を保存</button>
+<button id="restoreOriginal" style="display:none">元の対局に戻る</button>
+</div>
+<p class="note">棋譜の手を選んでから「局面を保存」を押すと、その手の前の局面を保存する。選んでいない場合は現在の局面を保存する。疑問手・悪手・敗着の詳細には「この局面から打ち直す」も出る。</p>
+<div id="savedList"></div>
+<div class="controls">
+<button id="savedExport">保存した局面を書き出す</button>
+<button id="savedImport">保存した局面を読み込む</button>
+</div>
+<div class="controls">
+<button id="learnQuiz">最善手を当てる練習</button>
+<button id="learnWeakQuiz">苦手な型の練習</button>
+<button id="quizNext" style="display:none">次の問題</button>
+<button id="quizEnd" style="display:none">練習を終える</button>
+</div>
+<div id="quizInfo" class="learnBox"></div>
+<div id="learnScore" class="note"></div>
+<div id="learnWeak" class="learnBox"></div>
 <p class="note">評価値は手番側から見た値で、プラスが手番側に有利。+M○は○手以内に必ず勝てる、-M○は○手以内に必ず負ける。他の候補の評価は探索の深さが候補ごとに異なるため目安。「この手のみ」では他の候補を再探索して比べ直す。分析結果はこのブラウザに保存され、再読み込み後も復元される。それ以外は評価関数による推定で、勝率ではない。</p>
 </div></div>
 <div class="controls" style="margin-top:8px">
@@ -110,5 +136,6 @@ select,button{min-height:46px}
 <script src="analysis.js?v=6"></script>
 <script src="explain.js?v=2"></script>
 <script src="boardview.js?v=3"></script>
-<script src="app.js?v=15"></script>
+<script src="learning.js?v=1"></script>
+<script src="app.js?v=16"></script>
 </body></html>
