@@ -477,6 +477,29 @@ $('viewLatest').onclick=()=>{ viewUpTo=null; replay=null; $('replayCtl').style.d
 // ---- Move analysis (Phase 5) ----
 let analyzing=false, anaStopFlag=false, replay=null, anaSelected=null;
 let viewUpTo=null; // 5.4: board shows position after this many moves (null=latest)
+// 9.1: kifu paired rows, grade symbols (普通 is unmarked), mistake filter,
+// fixed-height scroll area with fullscreen overlay on demand.
+const GRADE_SYMBOL={'最善手':'◎','好手':'◯','普通':'','疑問手':'？','悪手':'✕','敗着':'✕✕'};
+const GRADE_CLASS={'最善手':'g-best','好手':'g-good','普通':'g-normal','疑問手':'g-dubious','悪手':'g-bad','敗着':'g-blunder'};
+let kifuFilterMistakes=false, kifuFullscreen=false, kifuScrollKey='';
+function setKifuFullscreen(on){
+  kifuFullscreen=!!on;
+  const panel=$('kifuPanel');
+  if(panel&&panel.classList) panel.classList.toggle('fullscreen',kifuFullscreen);
+  const fb=$('kifuFullscreen');
+  if(fb) fb.textContent=kifuFullscreen?'全画面を閉じる':'棋譜を全画面で見る';
+  if(document.body&&document.body.style) document.body.style.overflow=kifuFullscreen?'hidden':'';
+  kifuScrollKey=''; // re-follow selection in the new size
+  renderAnalysis();
+}
+if($('kifuFilter')) $('kifuFilter').onclick=()=>{
+  kifuFilterMistakes=!kifuFilterMistakes;
+  $('kifuFilter').setAttribute&&$('kifuFilter').setAttribute('aria-pressed',String(kifuFilterMistakes));
+  kifuScrollKey=''; renderAnalysis(); };
+if($('kifuFullscreen')) $('kifuFullscreen').onclick=()=>setKifuFullscreen(!kifuFullscreen);
+if($('kifuClose')) $('kifuClose').onclick=()=>setKifuFullscreen(false);
+if(typeof document!=='undefined'&&document.addEventListener)
+  document.addEventListener('keydown',e=>{ if(e.key==='Escape'&&kifuFullscreen) setKifuFullscreen(false); });
 // 9/5.4: never scroll on move/replay clicks while the board is visible
 // (sticky board); smooth scrollIntoView made the board rattle up/down.
 // Only if the board is entirely off-screen, jump instantly to fixed offset.
@@ -574,16 +597,51 @@ function renderAnalysis(){
   if(replay&&replay.base>state.moves.length){ replay=null; $('replayCtl').style.display='none'; }
   if(anaSelected!=null&&anaSelected>=state.moves.length) anaSelected=null;
   list.innerHTML='';
-  state.moves.forEach((m,i)=>{
-    const g=moveGrade(i,WHOLE_BUDGET);
-    const b=document.createElement('button');
-    b.textContent=(i+1)+' '+(i%2===0?'黒':'白')+' '+Rules.coordName(m.x,m.y)+
-      (Game.isOpeningMove(state,i)?' 開局':(g?' '+g.grade:''));
-    const gradeClass={'最善手':'g-best','好手':'g-good','普通':'g-normal','疑問手':'g-dubious','悪手':'g-bad','敗着':'g-blunder'}[g&&g.grade];
-    b.className='moveBtn'+(gradeClass?' '+gradeClass:'')+(anaSelected===i?' selected':'');
-    b.onclick=()=>{ anaSelected=i; viewUpTo=i+1; replay=null; $('replayCtl').style.display='none'; render(); scrollBoardIntoView(); };
-    list.appendChild(b);
-  });
+  const isMistake=g=>!!g&&['疑問手','悪手','敗着'].includes(g.grade);
+  let shown=0, followBtn=null;
+  for(let r=0;r*2<state.moves.length;r++){
+    const idx=[r*2,r*2+1].filter(i=>i<state.moves.length);
+    const grades=idx.map(i=>Game.isOpeningMove(state,i)?null:moveGrade(i,WHOLE_BUDGET));
+    if(kifuFilterMistakes&&!grades.some(isMistake)) continue;
+    shown++;
+    const row=document.createElement('div'); row.className='kifuRow';
+    const num=document.createElement('span'); num.className='kifuNum';
+    num.textContent=String(r+1)+'.'; row.appendChild(num);
+    idx.forEach((i,k)=>{
+      const m=state.moves[i], g=grades[k], opening=Game.isOpeningMove(state,i);
+      const b=document.createElement('button');
+      const sym=opening?'':(g?GRADE_SYMBOL[g.grade]||'':'');
+      b.textContent=Rules.coordName(m.x,m.y);
+      if(sym){ const s=document.createElement('span'); s.className='sym';
+        s.textContent=sym; b.appendChild(s); }
+      if(b.setAttribute) b.setAttribute('aria-label',
+        (i+1)+'手目 '+(i%2===0?'黒':'白')+' '+Rules.coordName(m.x,m.y)+
+        (opening?' 公式開局':(g?' '+g.grade:'')));
+      b.className='moveBtn'+(opening?' opening':'')+
+        (!opening&&g&&GRADE_CLASS[g.grade]?' '+GRADE_CLASS[g.grade]:'')+
+        (anaSelected===i?' selected':'');
+      b.onclick=()=>{ anaSelected=i; viewUpTo=i+1; replay=null;
+        $('replayCtl').style.display='none'; render();
+        if(!kifuFullscreen) scrollBoardIntoView(); };
+      row.appendChild(b);
+      if(anaSelected===i||anaSelected==null) followBtn=b;
+    });
+    if(idx.length===1){ const sp=document.createElement('span'); row.appendChild(sp); }
+    list.appendChild(row);
+  }
+  if(kifuFilterMistakes&&shown===0){
+    const d=document.createElement('div'); d.className='kifuEmpty';
+    d.textContent='疑問手以下の手はない（分析が済んでいない手は出ない）。';
+    list.appendChild(d);
+  }
+  // Follow the selected (or latest) move only when it changes, so manual
+  // scrolling of the kifu area is not fought on every render.
+  const scrollKey=state.moves.length+'/'+anaSelected+'/'+kifuFilterMistakes+'/'+kifuFullscreen;
+  if(followBtn&&scrollKey!==kifuScrollKey){
+    kifuScrollKey=scrollKey;
+    if(typeof followBtn.offsetTop==='number'&&typeof list.clientHeight==='number')
+      list.scrollTop=Math.max(0,followBtn.offsetTop-list.clientHeight/2);
+  }
   if(typeof recordAnalysedGame==='function') recordAnalysedGame();
   const det=$('anaDetail');
   if(anaSelected==null||anaSelected>=state.moves.length){ det.textContent=''; return; }

@@ -22,14 +22,38 @@ button:disabled{opacity:.45;cursor:default}
 #status{font-size:16px;font-weight:600;margin:8px 0;height:calc(1.55em*3);overflow:hidden;overflow-wrap:anywhere}
 #lastSearch,#anaProgress{height:calc(1.6em*2);overflow:hidden;overflow-wrap:anywhere;margin:4px 0}
 #interrupt{visibility:hidden}
-#anaList{display:flex;flex-wrap:wrap;gap:5px;margin:8px 0 12px}
-#anaList button.moveBtn{margin:0;font-size:13.5px;min-height:36px;padding:6px 9px;border-radius:7px;background:#fff}
+/* 9.1: kifu as black/white paired rows in a fixed-height scroll area,
+   with a fullscreen overlay on demand. Grade shown as a symbol. */
+.kifuTools{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin:8px 0 6px}
+.kifuTools button{min-height:38px;padding:6px 11px;font-size:14px}
+.kifuTools button[aria-pressed="true"]{background:#5c4a2e;color:#fff8ea;border-color:#5c4a2e;font-weight:600}
+.kifuLegend{font-size:12.5px;color:#6b5d4b}
+.kifuHead,.kifuRow{display:grid;grid-template-columns:2.6em minmax(0,1fr) minmax(0,1fr);gap:6px;align-items:center}
+.kifuHead{font-size:12.5px;color:#6b5d4b;padding:0 2px 3px}
+.kifuHead span:nth-child(2),.kifuHead span:nth-child(3){text-align:center}
+#anaList{height:320px;overflow-y:auto;border:1px solid #ddd0b4;border-radius:10px;background:#fffef9;padding:6px;margin:0 0 12px}
+.kifuRow{margin-bottom:4px}
+.kifuNum{font-size:13px;color:#6b5d4b;text-align:right;padding-right:2px;font-variant-numeric:tabular-nums}
+#anaList button.moveBtn{margin:0;font-size:15px;min-height:40px;padding:6px 8px;border-radius:7px;background:#fff;text-align:center;font-variant-numeric:tabular-nums;letter-spacing:.03em}
+#anaList button.moveBtn .sym{font-size:13px;margin-left:5px}
+#anaList button.opening{color:#9a8b74;background:#faf6ec;border-color:#e3d8bf}
 #anaList button.g-best{border-color:#9db98a;background:#f2f7ec}
 #anaList button.g-good{border-color:#b5c4a0}
 #anaList button.g-dubious{border-color:#d9b96a;background:#fdf6e0}
+#anaList button.g-dubious .sym{color:#9a7b1e;font-weight:700}
 #anaList button.g-bad{border-color:#d99a6a;background:#fdf0e4}
+#anaList button.g-bad .sym{color:#b05e1e;font-weight:700}
 #anaList button.g-blunder{border-color:#c96a5e;background:#fbeae7;font-weight:600}
+#anaList button.g-blunder .sym{color:#b03a2e;font-weight:700}
 #anaList button.selected{background:#e8d9a8;border-color:#8a6b3f;box-shadow:inset 0 0 0 2px #8a6b3f;font-weight:700}
+.kifuEmpty{font-size:14px;color:#6b5d4b;padding:10px 6px}
+#kifuClose{display:none}
+#kifuPanel.fullscreen{position:fixed;inset:0;z-index:60;background:#f7f2e4;padding:16px;display:flex;flex-direction:column}
+#kifuPanel.fullscreen #anaList{flex:1;height:auto;margin-bottom:0}
+#kifuPanel.fullscreen #kifuClose{display:inline-block}
+#kifuPanel.fullscreen .kifuTools button{min-height:46px;font-size:15px}
+#kifuPanel.fullscreen #anaList button.moveBtn{min-height:46px;font-size:17px}
+@media (min-width:900px){#kifuPanel.fullscreen #anaList{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);align-content:start;column-gap:28px}}
 #anaDetail{background:#fbf7ec;border:1px solid #ddd0b4;border-radius:10px;padding:12px 14px;font-size:14.5px;line-height:1.75;white-space:pre-wrap;min-height:3em}
 #anaDetail button{margin:10px 8px 2px 0}
 .learnBox:empty{display:none}
@@ -44,7 +68,8 @@ textarea{width:100%;height:90px;font-size:13px;border:1px solid #b8a888;border-r
 .boardCol{top:8px}
 .sideCol{padding:12px}
 select,button{min-height:46px}
-#anaList button.moveBtn{min-height:40px}}
+#anaList{height:300px}
+#anaList button.moveBtn{min-height:44px}}
 </style></head><body>
 <h1>五目並べ・連珠 対局</h1>
 <div class="controls">
@@ -107,7 +132,16 @@ select,button{min-height:46px}
 <option value="advanced">上級者向け</option></select></label>
 </div>
 <div id="anaProgress" class="note"></div>
+<div id="kifuPanel">
+<div class="kifuTools">
+<button id="kifuFilter" aria-pressed="false">疑問手以下だけ見る</button>
+<button id="kifuFullscreen">棋譜を全画面で見る</button>
+<button id="kifuClose">全画面を閉じる</button>
+<span class="kifuLegend">◎最善手　◯好手　？疑問手　✕悪手　✕✕敗着（普通は無印）</span>
+</div>
+<div class="kifuHead"><span></span><span>黒</span><span>白</span></div>
 <div id="anaList"></div>
+</div>
 <div id="anaDetail"></div>
 <h3 style="margin-top:18px">学習</h3>
 <div class="controls">
@@ -145,5 +179,5 @@ select,button{min-height:46px}
 <script src="explain.js?v=3"></script>
 <script src="boardview.js?v=3"></script>
 <script src="learning.js?v=2"></script>
-<script src="app.js?v=19"></script>
+<script src="app.js?v=20"></script>
 </body></html>
