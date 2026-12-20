@@ -37,7 +37,10 @@ let thinkInfo=null, lastSearch=null; // {depth,eval,nodes,pv} / last AI search s
 function startWorker(){
   workerReady=false; worker=new Worker('app-worker.js');
   worker.onmessage=ev=>{ const d=ev.data;
-    if(d.type==='ready'){ workerReady=true; render(); maybeAI(); }
+    if(d.type==='ready'){ workerReady=true; render(); maybeAI(); maybeRealtime(); }
+    else if(d.type==='progress'&&pending&&pending.kind==='realtime'){
+      onRealtimeProgress(d.line);
+    }
     else if(d.type==='progress'&&pending&&pending.kind==='play'){
       thinkInfo=thinkInfo||{};
       let m=/INFO BESTLINE\s+(.+)$/.exec(d.line);
@@ -66,7 +69,7 @@ function startThinkUI(){ thinkStart=Date.now(); $('interrupt').style.visibility=
   clearInterval(thinkTimer); thinkTimer=setInterval(renderStatus,500); renderStatus(); }
 function stopThinkUI(){ $('interrupt').style.visibility='hidden'; clearInterval(thinkTimer); }
 $('interrupt').onclick=()=>{
-  if(!pending) return;
+  if(!pending||pending.kind==='realtime') return;
   const p=pending; pending=null; stopThinkUI();
   worker.terminate(); startWorker(); // reload engine (cached) for next search
   const mv=lastBest||firstLegal();
@@ -327,15 +330,6 @@ function draw(){
       });
     }
   }
-  // forbidden points (renju, black to move or opening black stone)
-  if(!quiz&&!replay&&viewUpTo==null&&state.rule==='renju'&&state.phase!=='finished'&&Game.turnColor(state)===Rules.BLACK){
-    const board=Rules.boardFromMoves(state.moves);
-    ctx.strokeStyle='#c00'; ctx.lineWidth=2;
-    for(const p of Rules.forbiddenPoints(board)){
-      const cx=pad+p.x*step, cy=pad+p.y*step, r=step*0.28;
-      ctx.beginPath();ctx.moveTo(cx-r,cy-r);ctx.lineTo(cx+r,cy+r);ctx.moveTo(cx+r,cy-r);ctx.lineTo(cx-r,cy+r);ctx.stroke();
-    }
-  }
   const drawMoves=(typeof quiz!=='undefined'&&quiz)?
     quiz.problems[quiz.idx].moves.concat(quiz.answered&&quiz.tap?[quiz.tap]:[]):
     BoardView.displayedMoves(state.moves,viewUpTo,replay);
@@ -349,6 +343,35 @@ function draw(){
     if(i===drawMoves.length-1){ ctx.strokeStyle=replay?'#06c':'#c00'; ctx.lineWidth=2;
       ctx.beginPath(); ctx.arc(cx,cy,r*0.45,0,7); ctx.stroke(); }
   });
+  // 5.9: real-time analysis PV as translucent numbered stones. Canvas
+  // drawing only, so taps pass through (incl. tapping a PV point).
+  if(typeof rt!=='undefined'&&rt&&rt.pv&&rt.pv.length&&
+     typeof Realtime!=='undefined'&&realtimeVisible()){
+    const stones=Realtime.overlayStones(rt.pv,state.moves);
+    ctx.textAlign='center';
+    for(const s of stones){
+      const cx=pad+s.x*step, cy=pad+s.y*step, r=step*0.46;
+      ctx.globalAlpha=0.55;
+      ctx.fillStyle=s.black?'#111':'#fff';
+      ctx.beginPath(); ctx.arc(cx,cy,r,0,7); ctx.fill();
+      ctx.globalAlpha=0.9;
+      ctx.strokeStyle=s.black?'#000':'#666'; ctx.lineWidth=1.2; ctx.stroke();
+      ctx.fillStyle=s.black?'#fff':'#111';
+      ctx.font='bold '+(step*(s.number>=10?0.42:0.5))+'px sans-serif';
+      ctx.fillText(String(s.number),cx,cy+step*0.18);
+      ctx.globalAlpha=1;
+    }
+  }
+  // forbidden points (renju, black to move): drawn last so the marks stay
+  // visible over the translucent PV stones
+  if(!quiz&&!replay&&viewUpTo==null&&state.rule==='renju'&&state.phase!=='finished'&&Game.turnColor(state)===Rules.BLACK){
+    const board=Rules.boardFromMoves(state.moves);
+    ctx.strokeStyle='#c00'; ctx.lineWidth=2;
+    for(const p of Rules.forbiddenPoints(board)){
+      const cx=pad+p.x*step, cy=pad+p.y*step, r=step*0.28;
+      ctx.beginPath();ctx.moveTo(cx-r,cy-r);ctx.lineTo(cx+r,cy+r);ctx.moveTo(cx+r,cy-r);ctx.lineTo(cx-r,cy+r);ctx.stroke();
+    }
+  }
   if(typeof quiz!=='undefined'&&quiz&&quiz.answered&&quiz.problems[quiz.idx].bestMove){
     const bm=quiz.problems[quiz.idx].bestMove;
     ctx.strokeStyle='#06c'; ctx.lineWidth=3;
@@ -384,6 +407,8 @@ function render(){
   $('taraTen').style.display=state.moves.length===4?'':'none';
   renderAnalysis();
   if(typeof renderLearning==='function') renderLearning();
+  if(typeof syncRealtimeUI==='function') syncRealtimeUI();
+  if(typeof maybeRealtime==='function') maybeRealtime();
 }
 function save(){ try{ localStorage.setItem('gomoku-state',JSON.stringify(state)); }catch(e){} }
 function newGameFromUI(){
@@ -414,7 +439,9 @@ if($('aivaiStop')) $('aivaiStop').onclick=()=>{
   statusMsg='コンピュータ同士の対局を止めた。「開始」で再開、「再戦」で最初から';
   if(pending&&pending.kind==='play') $('interrupt').onclick();
   render(); };
-$('undo').onclick=()=>{ if(pending||quiz) return; aivaiAuto=false; aivaiStep=false;
+$('undo').onclick=()=>{ if((pending&&pending.kind!=='realtime')||quiz) return;
+  if(pending&&pending.kind==='realtime') cancelRealtimeSearch();
+  aivaiAuto=false; aivaiStep=false;
   viewUpTo=null; replay=null; $('replayCtl').style.display='none'; const r=Game.undo(state); if(state.provisional) state.provisional=state.provisional.filter(i=>i<state.moves.length);
   statusMsg=r.ok?'':r.reason; save(); render(); };
 $('resign').onclick=()=>{ if(quiz||state.phase==='finished')return;
@@ -458,7 +485,7 @@ $('import').onclick=()=>{ const r=Game.parseKifu($('kifuText').value,{rule:$('ru
   $('mode').value=state.mode; $('side').value=state.humanSide;
   statusMsg='棋譜を読み込んだ（'+(r.format||'形式不明')+'）'; save(); render(); maybeAI(); };
 $('board').addEventListener('click',ev=>{
-  if(pending||analyzing||replay||!state) return;
+  if((pending&&pending.kind!=='realtime')||analyzing||replay||!state) return;
   const cv=$('board'), rect=cv.getBoundingClientRect();
   const px=(ev.clientX-rect.left)*(cv._size/rect.width), py=(ev.clientY-rect.top)*(cv._size/rect.height);
   const x=Math.round((px-cv._pad)/cv._step), y=Math.round((py-cv._pad)/cv._step);
@@ -469,11 +496,164 @@ $('board').addEventListener('click',ev=>{
   const actor=Game.actorToPlace(state); if(!actor) return;
   if(state.mode==='aivai') return; // both sides are computers
   if(state.mode==='ai'&&actor!=='A') return;
+  // 5.9: placing a stone (incl. on a PV point) cancels the running
+  // real-time search; render() then starts analysis of the new position.
+  if(pending&&pending.kind==='realtime') cancelRealtimeSearch();
   const r=Game.applyMove(state,x,y);
   statusMsg=r.ok?'':r.reason; save(); render(); if(r.ok) maybeAI();
 });
 window.addEventListener('resize',draw);
 $('viewLatest').onclick=()=>{ viewUpTo=null; replay=null; $('replayCtl').style.display='none'; render(); scrollBoardIntoView(); };
+// ---- 5.9 Real-time analysis (human vs human only) ----
+// After each move (and at the start) the current position is analysed
+// automatically; eval + PV text shows near the board and the PV moves are
+// drawn as translucent numbered stones. Budget is selectable, including
+// 制限なし (no node cap: searching continues, PV/eval keep updating,
+// until the position changes, pause, or toggle off). Pause keeps the
+// current PV overlay; resume restarts the search for the same position.
+// Scope is human-human only, so AI thinking in other modes is untouched.
+let rtOn=false, rtPaused=false, rt=null;
+// rt: {key,pv,eval,depth,nodes,done,started,budgetValue,movesLen}
+function rtBudgetValue(){ return ($('rtBudget')&&$('rtBudget').value)||'500000'; }
+function currentRtKey(){
+  return Realtime.positionKey(state.rule,state.moves,rtBudgetValue());
+}
+function realtimeVisible(){
+  return !!(rtOn&&state&&state.mode==='hh'&&rt&&rt.key===currentRtKey());
+}
+function syncRealtimeUI(){
+  const tg=$('rtToggle');
+  if(tg&&tg.setAttribute) tg.setAttribute('aria-pressed',String(rtOn));
+  const pb=$('rtPause');
+  if(pb){ pb.style.display=(rtOn&&state&&state.mode==='hh')?'':'none';
+    pb.textContent=rtPaused?'分析を再開':'分析を一時停止'; }
+  const info=$('rtInfo'); if(!info) return;
+  if(!rtOn){ info.textContent=''; return; }
+  if(!state||state.mode!=='hh'){
+    info.textContent='リアルタイム分析は人間同士の対局で使う。'; return; }
+  if(state.phase!=='play'){
+    info.textContent='リアルタイム分析：対局が始まると表示する。'; return; }
+  const budgetLabel=Realtime.isUnlimited(rtBudgetValue())?'制限なし':
+    (Realtime.budgetNodes(rtBudgetValue())/10000)+'万局面';
+  if(!rt||rt.key!==currentRtKey()){
+    info.textContent='リアルタイム分析（'+budgetLabel+'）：調べている…'; return; }
+  const parts=[(rt.movesLen%2===0?'黒':'白')+'の手番'];
+  if(rt.eval) parts.push('評価 '+Analysis.evalText(rt.eval));
+  if(rt.depth!=null) parts.push('深さ'+rt.depth);
+  if(rt.nodes!=null) parts.push(rt.nodes.toLocaleString()+'局面');
+  if(rt.pv&&rt.pv.length) parts.push('読み筋 '+
+    rt.pv.slice(0,Realtime.PV_CAP).map(m=>Rules.coordName(m.x,m.y)).join(' ')+
+    (rt.pv.length>Realtime.PV_CAP?' …':''));
+  const stateLabel=rtPaused?'一時停止中':rt.done?'分析完了':'分析中…';
+  info.textContent='リアルタイム分析（'+budgetLabel+'、'+stateLabel+'）：'+parts.join('、');
+}
+function cancelRealtimeSearch(){
+  if(pending&&pending.kind==='realtime'){
+    pending=null; worker.terminate(); startWorker();
+  }
+  if(rt) rt.started=false;
+}
+function startRealtimeSearch(){
+  if(!rt||rt.done||rtPaused||pending||analyzing) return;
+  const nodes=Realtime.budgetNodes(rt.budgetValue);
+  // reuse a saved analysis of this position at the same budget
+  if(!Realtime.isUnlimited(rt.budgetValue)&&typeof anaCache!=='undefined'){
+    const entry=anaCache.get(anaKey(rt.movesLen,nodes));
+    if(entry){ rt.pv=entry.search.bestPv||[]; rt.eval=entry.search.bestEval;
+      rt.depth=entry.search.depth; rt.nodes=entry.search.totalNodes;
+      rt.done=true; rt.started=true; draw(); syncRealtimeUI(); return; }
+  }
+  if(!workerReady){ syncRealtimeUI(); return; } // ready handler retries
+  rt.started=true;
+  const key=rt.key;
+  const promise=engineAnalyzeMoves(state.moves.slice(),nodes,'realtime');
+  if(pending){ pending.rtKey=key; pending.rtPvIdx=0; }
+  syncRealtimeUI();
+  promise.then(r=>{
+    if(!rt||rt.key!==key) return; // stale: position changed meanwhile
+    rt.started=false;
+    if(r.interrupted){ syncRealtimeUI(); return; }
+    const search=Analysis.parseSearch(r.lines||[]);
+    rt.pv=search.bestPv||[]; rt.eval=search.bestEval;
+    rt.depth=search.depth; rt.nodes=search.totalNodes; rt.done=true;
+    if(!Realtime.isUnlimited(rt.budgetValue)&&typeof anaCache!=='undefined'){
+      anaCache.set(anaKey(rt.movesLen,nodes),
+        {search,wallMs:r.wallMs,budget:nodes});
+      saveAnaCache();
+    }
+    draw(); syncRealtimeUI();
+  });
+}
+function maybeRealtime(){
+  if(!state||typeof Realtime==='undefined') return;
+  const run=Realtime.shouldRun({on:rtOn,mode:state.mode,phase:state.phase,
+    quiz:typeof quiz!=='undefined'&&!!quiz,replay:!!replay,viewUpTo});
+  if(!run){
+    if(pending&&pending.kind==='realtime') cancelRealtimeSearch();
+    if(!rtOn){ rt=null; rtPaused=false; }
+    syncRealtimeUI(); return;
+  }
+  const key=currentRtKey();
+  if(rt&&rt.key===key){
+    if(!rt.done&&!rt.started&&!rtPaused) startRealtimeSearch();
+    syncRealtimeUI(); return;
+  }
+  // position or budget changed: drop the old result, analyse the new one
+  if(pending&&pending.kind==='realtime') cancelRealtimeSearch();
+  rt={key,pv:[],eval:null,depth:null,nodes:null,done:false,started:false,
+    budgetValue:rtBudgetValue(),movesLen:state.moves.length};
+  draw(); // clear the old overlay at once; stale results never show
+  if(!rtPaused) startRealtimeSearch();
+  syncRealtimeUI();
+}
+function onRealtimeProgress(line){
+  if(!rt||!pending||pending.rtKey!==rt.key) return;
+  let m=/^INFO PV (\d+)$/.exec(line);
+  if(m){ pending.rtPvIdx=+m[1]; return; }
+  // MultiPV blocks: only block 0 is the best line; other blocks would
+  // make the overlay jump between candidates.
+  if(pending.rtPvIdx===0){
+    m=/^INFO BESTLINE\s+(.+)$/.exec(line);
+    if(m){ const pv=m[1].trim().split(/\s+/).map(s=>{
+        const q=/(\d+),(\d+)/.exec(s); return q?{x:+q[1],y:+q[2]}:null;
+      }).filter(Boolean);
+      if(pv.length) rt.pv=pv; }
+    m=/^INFO EVAL (\S+)/.exec(line);
+    if(m) rt.eval=Analysis.parseEvalToken(m[1]);
+  }
+  m=/^INFO DEPTH (\d+)/.exec(line); if(m) rt.depth=+m[1];
+  m=/^INFO TOTALNODES (\d+)/.exec(line); if(m) rt.nodes=+m[1];
+  draw(); syncRealtimeUI();
+}
+if($('rtToggle')) $('rtToggle').onclick=()=>{
+  rtOn=!rtOn;
+  try{ localStorage.setItem('gomoku-rt-on',rtOn?'1':'0'); }catch(e){}
+  if(!rtOn){ cancelRealtimeSearch(); rt=null; rtPaused=false; }
+  statusMsg=rtOn?'リアルタイム分析を入れた（人間同士の対局で、読み筋を盤に半透明で出す）'
+    :'リアルタイム分析を切った';
+  render();
+};
+if($('rtBudget')) $('rtBudget').onchange=()=>{
+  try{ localStorage.setItem('gomoku-rt-budget',rtBudgetValue()); }catch(e){}
+  statusMsg='リアルタイム分析の探索局面数を'+
+    (Realtime.isUnlimited(rtBudgetValue())?'制限なしにした。手が進むか一時停止するまで調べ続ける'
+      :(Realtime.budgetNodes(rtBudgetValue())/10000)+'万局面にした');
+  render(); // key change restarts analysis at the new budget
+};
+if($('rtPause')) $('rtPause').onclick=()=>{
+  if(!rtOn) return;
+  if(rtPaused){
+    rtPaused=false;
+    statusMsg='リアルタイム分析を再開した';
+    render(); // maybeRealtime restarts the search for this position
+  } else {
+    rtPaused=true;
+    cancelRealtimeSearch(); // overlay stays as it is
+    statusMsg='リアルタイム分析を一時停止した。読み筋はそのまま出す';
+    draw(); syncRealtimeUI(); renderStatus();
+  }
+};
+
 // ---- Move analysis (Phase 5) ----
 let analyzing=false, anaStopFlag=false, replay=null, anaSelected=null;
 let viewUpTo=null; // 5.4: board shows position after this many moves (null=latest)
@@ -779,7 +959,7 @@ async function runWholeAnalysis(){
     '分析を中断した。完了 '+done+'局面、未完了 '+remaining+'局面。':
     '分析が完了した（'+done+'局面）。';
   $('anaResume').style.display=remaining>0?'':'none';
-  renderAnalysis(); maybeAI();
+  renderAnalysis(); maybeAI(); maybeRealtime();
 }
 $('anaLevel').onchange=()=>{ anaLevel=$('anaLevel').value;
   try{ localStorage.setItem('gomoku-ana-level',anaLevel); }catch(e){}
@@ -809,7 +989,7 @@ $('anaPosition').onclick=async()=>{
   if(!anaStopFlag) await researchCandidates(i,budget);
   analyzing=false; $('anaStop').style.display='none';
   $('anaProgress').textContent=anaStopFlag?'分析を中断した。':'分析が完了した。'; anaStopFlag=false;
-  renderAnalysis(); maybeAI();
+  renderAnalysis(); maybeAI(); maybeRealtime();
 };
 
 
@@ -1144,6 +1324,10 @@ if($('savedImport')) $('savedImport').onclick=()=>{
   try{ const wb=+localStorage.getItem('gomoku-white-budget');
     if(isFinite(wb)&&wb>=1000) $('whiteBudget').value=wb; }catch(e){}
   aivaiAuto=false; aivaiStep=false; // restored aivai game stays paused
+  try{ rtOn=localStorage.getItem('gomoku-rt-on')==='1';
+    const rb=localStorage.getItem('gomoku-rt-budget');
+    if(rb&&$('rtBudget')&&['100000','500000','2000000','unlimited'].includes(rb))
+      $('rtBudget').value=rb; }catch(e){}
   loadAnaCache(); loadLearning();
   startWorker(); render();
 })();

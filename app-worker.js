@@ -5,7 +5,7 @@ async function init(){
   const t0=performance.now();
   mod=await Rapfi({noExitRuntime:true, locateFile:p=>p,
     onReceiveStdout:s=>{lines.push(s);
-      if(/^INFO (BESTLINE|DEPTH|EVAL|TOTALNODES) /.test(s)) postMessage({type:'progress',line:s});},
+      if(/^INFO (PV|BESTLINE|DEPTH|EVAL|TOTALNODES) /.test(s)) postMessage({type:'progress',line:s});},
     onReceiveStderr:s=>postMessage({type:'stderr',line:s}),
     print:()=>{}, printErr:s=>postMessage({type:'stderr',line:s})});
   postMessage({type:'ready',initMs:Math.round(performance.now()-t0)});
