@@ -19,8 +19,11 @@ source tree at the pinned commit; their licence texts are in that tree under
 Rapfi/external/. The complete corresponding source is the pinned upstream
 commit plus patches/rapfi-modifications.patch, buildable via BUILD.md.
 
-## Play app (Phase 4)
-index.html is the Gomoku/Renju play app (human vs AI / human vs human,
-freestyle / Renju, free opening / swap2). App code (index.html, app.js,
-rules.js, game.js, app-worker.js) is GPL-3.0-or-later. The Phase 3
-measurement page is measure.html.
+## Play app
+index.html is the Gomoku/Renju play and analysis app (human vs AI /
+human vs human, freestyle / Renju, free opening / swap2 / Taraguchi-10
+official opening, move analysis, explanations, learning features, kifu
+import/export). App code (index.html, app.js, analysis.js, explain.js,
+learning.js, boardview.js, rules.js, game.js, app-worker.js) is
+GPL-3.0-or-later. The Phase 3 measurement page is measure.html
+(with worker.js).
