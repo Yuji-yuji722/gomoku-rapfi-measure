@@ -596,19 +596,27 @@ function cancelRealtimeSearch(){
 // Mate PV extension: engine PV is truncated, so a proven mate was shown
 // only part-way. Re-search the continuation move by move (100k each, mate
 // positions stop early) until five is completed, updating the overlay.
-// Extension search: candidates must keep the proven mate (within the
-// remaining plies, or the slack Analysis allows past the upper bound).
+// Extension search: candidates must keep the proven mate.
 // Escalate the budget step by step before giving up: a small search
 // often cannot prove the mate at all, and giving up there left the PV
-// at 11 moves under +M21. In unlimited mode keep escalating further;
-// pause / move / toggle still stop it via interruption.
-async function extensionCandidates(moves,remaining,winnerMover,kind,onPending,unlimited){
-  const budgets=unlimited?[100000,1000000,5000000,20000000,50000000]
-                         :[100000,1000000,5000000];
-  for(const budget of budgets){
-    const promise=engineAnalyzeMoves(moves,budget,kind);
+// at 11 moves under +M21. But escalation must be bounded: when the
+// mate claim is stale/false (traced 2026-12-21: +M13 PV j9 h5 i10 j8,
+// continuation candidates are non-mate even at 2M nodes), escalating
+// to 20M/50M nodes per ply looks exactly like a hang, silently.
+// Cap at 2M nodes per ply and enforce an overall deadline with a
+// watchdog that terminates the worker; on timeout the caller reports
+// honestly and resumes the main search to re-verify the mate.
+const EXT_BUDGETS=[100000,500000,2000000];
+let extDeadlineMs=45000; // overall extension budget (test-adjustable)
+async function extensionCandidates(moves,remaining,winnerMover,kind,onPending,deadline,onBudget){
+  for(const budget of EXT_BUDGETS){
+    const left=deadline?deadline-Date.now():null;
+    if(left!=null&&left<=0) return {candidates:[],timeout:true};
+    if(onBudget) onBudget(budget);
+    const promise=engineAnalyzeMoves(moves,budget,kind,null,left);
     if(onPending) onPending();
     const r=await promise;
+    if(r.timeout) return {candidates:[],timeout:true};
     if(r.interrupted) return null;
     const search=Analysis.parseSearch(r.lines||[]);
     const cands=search.candidates&&search.candidates.length?search.candidates:
@@ -634,7 +642,21 @@ async function extendRealtimePv(){
   if(winNow&&rt.pv.length<=bound){ noteRtCarry(); return; }
   const sig=bound+'|'+rt.pv.map(m=>m.x+','+m.y).join(';');
   if(rt.extendedSig===sig) return;
-  rt.extending=true; rt.extendNote='読み筋の続きを調べている…';
+  if(rt.extendFailedSig===sig&&Date.now()-(rt.extendFailedAt||0)<120000)
+    return; // recently timed out on this line: do not loop silently
+  rt.extending=true;
+  const extStart=Date.now(), deadline=extStart+extDeadlineMs;
+  let extTimedOut=false, extBudget=EXT_BUDGETS[0];
+  const progressNote=()=>{
+    if(!rt||rt.key!==key||!rt.extending) return;
+    const sec=Math.round((Date.now()-extStart)/1000);
+    rt.extendNote='読み筋の続きを調べている（'+rt.pv.length+'手目まで、'+
+      sec+'秒、探索'+(extBudget/10000)+'万局面'+
+      (rt.extendNodes!=null?'、'+rt.extendNodes.toLocaleString()+'局面まで調べた':'')+'）…';
+    syncRealtimeUI();
+  };
+  progressNote();
+  const extTimer=setInterval(progressNote,500);
   draw(); syncRealtimeUI();
   const runExtend=(startPv,showProgress)=>Analysis.extendPv({
       pv:startPv.slice(),
@@ -646,16 +668,19 @@ async function extendRealtimePv(){
         // extension forever with the truncated PV on screen. Wait first.
         while(!workerReady){
           if(!rt||rt.key!==key||rtPaused) return null;
+          if(Date.now()>deadline){ extTimedOut=true; return null; }
           await new Promise(r=>setTimeout(r,100));
         }
         if(!rt||rt.key!==key||rtPaused) return null;
-        if(showProgress){ rt.pv=cur; draw(); syncRealtimeUI(); }
+        if(showProgress){ rt.pv=cur; draw(); }
+        progressNote();
         const moves=state.moves.slice(0,base).concat(cur);
         const winnerMover=(ev.kind==='mate')===(cur.length%2===0);
         const r=await extensionCandidates(moves,bound-cur.length,
           winnerMover,'realtime',()=>{
             if(pending){ pending.rtKey=key; pending.rtPvIdx=1; pending.rtExtend=true; } },
-          Realtime.isUnlimited(rt.budgetValue));
+          deadline,b=>{ extBudget=b; rt.extendNodes=null; progressNote(); });
+        if(r&&r.timeout){ extTimedOut=true; return null; }
         if(!r||!rt||rt.key!==key) return null;
         return r;
       }});
@@ -672,13 +697,22 @@ async function extendRealtimePv(){
     }
     rt.pv=extended; rt.extendedSig=(pvEndsInWin(base,extended)||!rtPaused)?sig:null;
     noteRtCarry();
+    const sec=Math.round((Date.now()-extStart)/1000);
     rt.extendNote=pvEndsInWin(base,extended)?
       (extended.length>bound?
         '読み筋は'+extended.length+'手（最速ではない。勝ちは'+bound+'手以内）':
         '読み筋を最後まで調べた（'+extended.length+'手）'):
-      '読み筋は'+extended.length+'手まで（続きを調べ切れなかった）';
+      extTimedOut?
+        '読み筋は'+extended.length+'手まで（続き調べは'+sec+'秒で打ち切り。分析を再開して詰みを確かめ直す）':
+        '読み筋は'+extended.length+'手まで（続きを調べ切れなかった）';
+    if(extTimedOut&&!pvEndsInWin(base,extended)){
+      rt.extendFailedSig=sig; rt.extendFailedAt=Date.now();
+      rt.done=false; // resume main search: re-verify the mate claim
+    }
   } finally {
-    if(rt&&rt.key===key){ rt.extending=false; draw(); syncRealtimeUI(); }
+    clearInterval(extTimer);
+    if(rt&&rt.key===key){ rt.extending=false; draw(); syncRealtimeUI();
+      if(extTimedOut&&!rt.done&&!rtPaused) maybeRealtime(); }
   }
 }
 function startRealtimeSearch(){
@@ -748,8 +782,15 @@ function onRealtimeProgress(line){
   if(!rt||!pending||pending.rtKey!==rt.key) return;
   // Extension searches report the continuation position, not this one:
   // their BESTLINE/EVAL would replace the displayed line (e.g. -M22 with
-  // only the continuation's 11 stones) and must be ignored entirely.
-  if(pending.rtExtend||rt.extending) return;
+  // only the continuation's 11 stones) and must be ignored. Only the
+  // node count is taken, as progress proof that it is not stuck.
+  if(pending.rtExtend||rt.extending){
+    const mm=/^INFO TOTALNODES (\d+)/.exec(line);
+    if(mm){ rt.extendNodes=+mm[1];
+      if(!rt._extUiAt||Date.now()-rt._extUiAt>500){
+        rt._extUiAt=Date.now(); syncRealtimeUI(); } }
+    return;
+  }
   let m=/^INFO PV (\d+)$/.exec(line);
   if(m){ pending.rtPvIdx=+m[1]; return; }
   // MultiPV blocks: only block 0 is the best line; other blocks would
@@ -884,15 +925,27 @@ function updateAnaBudgetLabel(){ const b=$('anaAll');
 })();
 function anaKey(prefixLen,budget){ return Analysis.positionKey(state.rule,state.moves,prefixLen,budget); }
 function engineAnalyze(prefixLen,budget){ return engineAnalyzeMoves(state.moves.slice(0,prefixLen),budget); }
-function engineAnalyzeMoves(moves,budget,kind,rule){
+function engineAnalyzeMoves(moves,budget,kind,rule,timeoutMs){
   return new Promise(resolve=>{
     const prefixLen=moves.length;
     const color=prefixLen%2===0?Rules.BLACK:Rules.WHITE;
     const own=[],opp=[];
     moves.forEach((m,i)=>{
       ((i%2===0?Rules.BLACK:Rules.WHITE)===color?own:opp).push([m.x,m.y]); });
-    pending={id:++searchSeq,resolve,kind:kind||'analyze'};
-    worker.postMessage({type:'analyze',id:pending.id,rule:(rule||state.rule)==='renju'?4:0,
+    const id=++searchSeq;
+    pending={id,resolve,kind:kind||'analyze'};
+    // Watchdog: the worker search is synchronous and cannot be
+    // interrupted by message; only terminate+reload stops it. Without
+    // this a single huge extension search hangs the UI silently.
+    if(timeoutMs!=null&&isFinite(timeoutMs)){
+      setTimeout(()=>{
+        if(pending&&pending.id===id){
+          pending=null; worker.terminate(); startWorker();
+          resolve({interrupted:true,timeout:true,lines:[]});
+        }
+      },Math.max(0,timeoutMs));
+    }
+    worker.postMessage({type:'analyze',id,rule:(rule||state.rule)==='renju'?4:0,
       nodes:budget,own,opp});
   });
 }
@@ -1129,21 +1182,29 @@ async function maybeExtendPv(base,pv,evalObj){
   if(pvExtendCache.has(key)) return pvExtendCache.get(key);
   if(analyzing||pending||!workerReady) return pv;
   analyzing=true;
+  const extStart=Date.now(), deadline=extStart+extDeadlineMs;
+  let extTimedOut=false;
   try{
     const extended=await Analysis.extendPv({
       pv, matePlies:evalObj.plies, mateKind:evalObj.kind,
       isWin:p=>pvEndsInWin(base,p),
       searchBest:async cur=>{
-        $('anaProgress').textContent='読み筋の続きを調べている（'+cur.length+'手目まで）…';
+        $('anaProgress').textContent='読み筋の続きを調べている（'+cur.length+
+          '手目まで、'+Math.round((Date.now()-extStart)/1000)+'秒）…';
         const moves=state.moves.slice(0,base).concat(cur);
         const winnerMover=(evalObj.kind==='mate')===(cur.length%2===0);
-        return extensionCandidates(moves,evalObj.plies-cur.length,
-          winnerMover);
+        const r=await extensionCandidates(moves,evalObj.plies-cur.length,
+          winnerMover,null,null,deadline);
+        if(r&&r.timeout){ extTimedOut=true; return null; }
+        return r;
       }});
-    pvExtendCache.set(key,extended);
+    if(!extTimedOut) pvExtendCache.set(key,extended);
     $('anaProgress').textContent=pvEndsInWin(base,extended)?
       '読み筋を最後まで調べた（'+extended.length+'手）。':
-      '読み筋は'+extended.length+'手まで（続きを調べ切れなかった）。';
+      extTimedOut?
+        '読み筋は'+extended.length+'手まで（続き調べは'+
+          Math.round((Date.now()-extStart)/1000)+'秒で打ち切り）。':
+        '読み筋は'+extended.length+'手まで（続きを調べ切れなかった）。';
     return extended;
   } finally { analyzing=false; }
 }
