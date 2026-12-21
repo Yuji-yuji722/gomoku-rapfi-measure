@@ -231,6 +231,52 @@
     if(mateWinnerBlack(out,movesLen)!==winnerBlack) return out;
     return capMateEval(out,carry.bound);
   }
+  // Single source of truth for every mate display (2026-12-21,
+  // screenshot -M30 with a 36-move PV/board and note "36手").
+  // Root cause: the proven bound and the shown line were separate
+  // pieces of state updated by different searches (extension built
+  // a 36-move line under an older bound; mate refinement later
+  // shortened the bound to 30; render combined them as one line).
+  // Every renderer must take {eval,pv,note} from here, never pair
+  // a bound with a PV itself. Invariant: if the displayed PV
+  // reaches five, displayed mate plies == PV length. If the bound
+  // is shorter than the known winning line, that line is NOT the
+  // bound's line: it is withheld from pv (kept as knownLine) and
+  // the note says so, until reconstruction finds a line within
+  // the bound. A truncated PV is a prefix only (state incomplete).
+  function mateDisplayState(ev,pv,endsInWin){
+    pv=(pv||[]).slice();
+    if(!ev||(ev.kind!=='mate'&&ev.kind!=='mated'))
+      return {state:'none',eval:ev||null,pv,bound:null,
+        lineLength:null,knownLine:null,note:''};
+    const bound=ev.plies;
+    if(endsInWin&&pv.length){
+      if(pv.length<=bound){
+        const shown={kind:ev.kind,plies:pv.length,
+          text:(ev.kind==='mate'?'+M':'-M')+pv.length};
+        return {state:'consistent',eval:shown,pv,bound:pv.length,
+          lineLength:pv.length,knownLine:pv,
+          note:'読み筋を最後まで調べた（'+pv.length+'手）'};
+      }
+      return {state:'bound-shorter-than-line',eval:ev,pv:[],
+        bound,lineLength:pv.length,knownLine:pv,
+        note:'最速の読み筋を調べ直している（手元の勝ち筋は'+
+          pv.length+'手で最速ではない）'};
+    }
+    return {state:'line-incomplete',eval:ev,pv,bound,
+      lineLength:pv.length||null,knownLine:pv.length?pv:null,
+      note:pv.length?'読み筋は'+pv.length+'手まで（続きを調べている）':''};
+  }
+  function mateDisplayInvariant(st,endsInWin){
+    if(!st||!st.eval||(st.eval.kind!=='mate'&&st.eval.kind!=='mated'))
+      return true;
+    if(st.state==='consistent')
+      return endsInWin&&st.pv.length===st.eval.plies;
+    if(st.state==='bound-shorter-than-line')
+      return st.pv.length===0&&st.bound<st.lineLength&&
+        st.eval.plies===st.bound;
+    return st.state==='line-incomplete'&&!endsInWin;
+  }
   function evalText(ev){
     if(!ev) return '未確定';
     if(ev.kind==='mate') return '+M'+ev.plies+'（'+ev.plies+'手以内に必ず勝てる）';
@@ -375,7 +421,7 @@
     }
     return trimToWin(pv,o.isWin);
   }
-  const api={parseEvalToken,score,negate,statusOf,parseSearch,gradeMove,positionKey,extendPv,tightenMate,mateWinnerBlack,carryMateBound,capMateEval,effectiveMateEval,chooseExtensionCandidate,sortedExtensionCandidates,trimToWin,
+  const api={parseEvalToken,score,negate,statusOf,parseSearch,gradeMove,positionKey,extendPv,tightenMate,mateDisplayState,mateDisplayInvariant,mateWinnerBlack,carryMateBound,capMateEval,effectiveMateEval,chooseExtensionCandidate,sortedExtensionCandidates,trimToWin,
     BOUNDARIES,ENGINE_VERSION,evalText,mergeResearched,serializeCache,deserializeCache,
     CACHE_MAX_ENTRIES,CACHE_MAX_CHARS};
   if(typeof module!=='undefined'&&module.exports) module.exports=api; else root.Analysis=api;

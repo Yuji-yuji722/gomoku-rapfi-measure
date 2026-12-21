@@ -190,16 +190,21 @@
     const moves=o.moves||[], i=o.moveIndex!=null?o.moveIndex:moves.length;
     // Mate number is an upper bound; if a shown PV reaches five sooner,
     // the number in the explanation must agree with that PV.
-    if(Analysis&&Analysis.tightenMate){
+    let bestMateNote='';
+    if(Analysis&&Analysis.mateDisplayState){
+      // Same single source as every other renderer: a bound
+      // shorter than the known line withholds that line here too.
       const actualPv=o.actualMove?[o.actualMove].concat(o.opponentPv||[]):null;
-      o={...o,
-        bestEval:Analysis.tightenMate(o.bestEval,o.bestPv,
-          pvEndsInWin(moves,o.bestPv,o.rule)),
-        actualEval:Analysis.tightenMate(o.actualEval,actualPv,
-          pvEndsInWin(moves,actualPv,o.rule)),
+      const bm=Analysis.mateDisplayState(o.bestEval,o.bestPv,
+        pvEndsInWin(moves,o.bestPv,o.rule));
+      const am=Analysis.mateDisplayState(o.actualEval,actualPv,
+        pvEndsInWin(moves,actualPv,o.rule));
+      if(bm.state==='bound-shorter-than-line') bestMateNote=bm.note;
+      o={...o,bestEval:bm.eval,bestPv:bm.pv,actualEval:am.eval,
+        opponentPv:am.state==='bound-shorter-than-line'?[]:o.opponentPv,
         candidates:(o.candidates||[]).map(c=>({...c,
-          eval:Analysis.tightenMate(c.eval,c.pv,
-            pvEndsInWin(moves,c.pv,o.rule))}))};
+          eval:Analysis.mateDisplayState(c.eval,c.pv,
+            pvEndsInWin(moves,c.pv,o.rule)).eval}))};
     }
     const color=i%2===0?BLACK:WHITE, opp=oppOf(color);
     const board=Rules.boardFromMoves(moves);
@@ -320,6 +325,7 @@
         evalText(c.eval)+(c.depth!=null?'（深さ'+c.depth+'）':'')).join('、')+'。');
     if(o.bestPv&&o.bestPv.length)
       advanced.push('最善手の読み筋：'+pvText(o.bestPv)+'。');
+    if(bestMateNote) advanced.push('最善手の'+bestMateNote+'。');
     if(o.opponentReply)
       advanced.push('実際の着手への相手の最善応手：'+coord(o.opponentReply)+
         (same(o.opponentReply,best)&&bestPat&&bestPat.score>=18&&!isBest

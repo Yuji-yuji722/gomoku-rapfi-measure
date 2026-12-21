@@ -337,11 +337,15 @@ function statusText(){
       Math.round((Date.now()-thinkStart)/1000)+'秒（予算'+(pending.budget||playBudget()).toLocaleString()+'局面）';
     if(thinkInfo){ const p=[];
       if(thinkInfo.depth!=null) p.push('深さ'+thinkInfo.depth);
-      if(thinkInfo.eval!=null){ const ev=tightenedEval(
-          Analysis.parseEvalToken(thinkInfo.eval),thinkInfo.pv,state.moves.length);
-        p.push('評価'+(ev?Analysis.evalText(ev):thinkInfo.eval)); }
+      const thinkMate=Analysis.mateDisplayState(
+        thinkInfo.eval!=null?Analysis.parseEvalToken(thinkInfo.eval):null,
+        thinkInfo.pv||[],!!(thinkInfo.pv&&thinkInfo.pv.length&&
+          pvEndsInWin(state.moves.length,thinkInfo.pv)));
+      if(thinkInfo.eval!=null)
+        p.push('評価'+(thinkMate.eval?Analysis.evalText(thinkMate.eval):thinkInfo.eval));
       if(thinkInfo.nodes!=null) p.push(thinkInfo.nodes.toLocaleString()+'局面');
-      if(thinkInfo.pv) p.push('読み筋 '+thinkInfo.pv.slice(0,8).map(m=>Rules.coordName(m.x,m.y)).join(' '));
+      if(thinkMate.pv.length) p.push('読み筋 '+thinkMate.pv.slice(0,8).map(m=>Rules.coordName(m.x,m.y)).join(' '));
+      if(thinkMate.state==='bound-shorter-than-line') p.push(thinkMate.note);
       if(p.length) s+='（'+p.join('、')+'）'; }
     return s; }
   if(state.phase==='finished')
@@ -415,7 +419,7 @@ function draw(){
   // drawing only, so taps pass through (incl. tapping a PV point).
   if(typeof rt!=='undefined'&&rt&&rt.pv&&rt.pv.length&&
      typeof Realtime!=='undefined'&&realtimeVisible()){
-    const stones=Realtime.overlayStones(Realtime.visiblePv(rt.pv,rtDisplayMode()),state.moves,Infinity);
+    const stones=Realtime.overlayStones(Realtime.visiblePv(rtMateState().pv,rtDisplayMode()),state.moves,Infinity);
     ctx.textAlign='center';
     for(const s of stones){
       const cx=pad+s.x*step, cy=pad+s.y*step, r=step*0.46;
@@ -603,6 +607,16 @@ function cacheSearchResult(moves,search,budget){
   };
   put(moves,{search,budget:budget||0});
   const pv=search.bestPv||[];
+  // Sub-position records derived from the PV inherit bound-i only
+  // if the PV itself is a line within the bound. A longer known
+  // line under a shorter bound (mate refinement) proves nothing
+  // about its own suffixes; deriving records there manufactured
+  // mate bounds (even 0) for positions never proven.
+  const ev0=search.bestEval;
+  if(ev0&&(ev0.kind==='mate'||ev0.kind==='mated')&&pv.length>ev0.plies){
+    while(posCache.size>5000) posCache.delete(posCache.keys().next().value);
+    persistPosCache(); return;
+  }
   for(let i=1;i<pv.length;i++){
     let ev=search.bestEval;
     for(let j=0;j<i;j++) ev=Analysis.negate(ev);
@@ -629,9 +643,6 @@ function cachedSearchResult(moves,minBudget){
 // Carry the proven bound along the game line: after the losing side
 // moves it drops by 1 (<=+M25), and the displayed number is the min
 // of engine bound, carried bound and shown PV length at five.
-function tightenedEval(ev,pv,base){
-  return Analysis.tightenMate(ev,pv,!!(pv&&pv.length&&pvEndsInWin(base,pv)));
-}
 function rtCarryOf(){
   return rt&&rt.carriedBound!=null?
     {winnerBlack:rt.carriedWinnerBlack,bound:rt.carriedBound}:null;
@@ -649,6 +660,11 @@ function effectiveRtEval(){
 }
 // Record the tightest proven bound at the current position so the
 // next position inherits bound-1 (see Analysis.carryMateBound).
+function rtMateState(){
+  if(!rt) return Analysis.mateDisplayState(null,[],false);
+  return Analysis.mateDisplayState(effectiveRtEval(),rt.pv||[],
+    !!(rt.pv&&rt.pv.length&&pvEndsInWin(rt.movesLen,rt.pv)));
+}
 function noteRtCarry(){
   // Only an engine-proven mate at THIS position seeds the carry;
   // a carried-only bound never re-seeds itself.
@@ -657,7 +673,11 @@ function noteRtCarry(){
   if(!ev||(ev.kind!=='mate'&&ev.kind!=='mated')) return;
   rtCarry={moves:state.moves.slice(0,rt.movesLen),
     winnerBlack:Analysis.mateWinnerBlack(ev,rt.movesLen),
-    bound:ev.plies,pvFirst:rt.pv&&rt.pv.length?rt.pv[0]:null};
+    bound:ev.plies,
+    // pvFirst seeds the carry only when the shown line is the
+    // bound's own line; a longer known line's first move may not
+    // preserve the shorter bound.
+    pvFirst:rtMateState().state==='consistent'&&rt.pv.length?rt.pv[0]:null};
 }
 function rtBudgetValue(){ return ($('rtBudget')&&$('rtBudget').value)||'500000'; }
 function rtDisplayMode(){
@@ -686,17 +706,24 @@ function syncRealtimeUI(){
   if(!rt||rt.key!==currentRtKey()){
     info.textContent='リアルタイム分析（'+budgetLabel+'）：調べている…'; return; }
   const parts=[(rt.movesLen%2===0?'黒':'白')+'の手番'];
-  const shownEval=effectiveRtEval();
-  if(shownEval) parts.push('評価 '+Analysis.evalText(shownEval));
+  const mate=rtMateState();
+  if(mate.eval) parts.push('評価 '+Analysis.evalText(mate.eval));
   if(rt.depth!=null) parts.push('深さ'+rt.depth);
   if(rt.nodes!=null) parts.push(rt.nodes.toLocaleString()+'局面');
   const disp=rtDisplayMode();
   if(disp==='off') parts.push('読み筋は表示off');
-  else if(rt.pv&&rt.pv.length&&disp==='next')
-    parts.push('次の一手 '+Rules.coordName(rt.pv[0].x,rt.pv[0].y));
-  else if(rt.pv&&rt.pv.length) parts.push('読み筋 '+
-    rt.pv.map(m=>Rules.coordName(m.x,m.y)).join(' '));
-  if(rt.extendNote) parts.push(rt.extendNote);
+  else if(mate.pv.length&&disp==='next')
+    parts.push('次の一手 '+Rules.coordName(mate.pv[0].x,mate.pv[0].y));
+  else if(mate.pv.length) parts.push('読み筋 '+
+    mate.pv.map(m=>Rules.coordName(m.x,m.y)).join(' '));
+  // The mate note comes from the same state as eval+PV. A stale
+  // extendNote from an older bound must never sit next to a
+  // shortened bound (screenshot: -M30 + 36-move PV + "36手").
+  if(mate.state==='bound-shorter-than-line')
+    parts.push(rt.reconstructFailedSig===rtMateSig()?
+      '最速の読み筋はまだ再構成できていない（手元の勝ち筋は'+
+        mate.lineLength+'手で最速ではない）':mate.note);
+  else if(rt.extendNote) parts.push(rt.extendNote);
   const stateLabel=rtPaused?'一時停止中':rt.extending?'読み筋の続きを調べている…':
     rt.mateRefining?'詰み発見・もっと早い詰みを探している…':
     rt.done?'分析完了':'分析中…';
@@ -763,6 +790,10 @@ async function extensionCandidates(moves,remaining,winnerMover,kind,onPending,de
       return {candidates:cands};
   }
   return {candidates:[]}; // no move keeps the mate: extension stops
+}
+function rtMateSig(){
+  const ev=effectiveRtEval();
+  return (ev?ev.plies:'')+'|'+(rt.pv||[]).map(m=>m.x+','+m.y).join(';');
 }
 async function extendRealtimePv(){
   if(!rt||rt.extending||rtPaused) return;
@@ -836,9 +867,13 @@ async function extendRealtimePv(){
     rt.pv=extended; rt.extendedSig=(pvEndsInWin(base,extended)||!rtPaused)?sig:null;
     noteRtCarry();
     const sec=Math.round((Date.now()-extStart)/1000);
+    if(pvEndsInWin(base,extended)&&extended.length>bound)
+      rt.reconstructFailedSig=rtMateSig();
+    else rt.reconstructFailedSig=null;
     rt.extendNote=pvEndsInWin(base,extended)?
       (extended.length>bound?
-        '読み筋は'+extended.length+'手（最速ではない。勝ちは'+bound+'手以内）':
+        '最速の読み筋はまだ再構成できていない（手元の勝ち筋は'+
+          extended.length+'手で最速ではない）':
         '読み筋を最後まで調べた（'+extended.length+'手）'):
       extTimedOut?
         '読み筋は'+extended.length+'手まで（続き調べは'+sec+'秒で打ち切り。分析を再開して詰みを確かめ直す）':
@@ -854,6 +889,11 @@ async function extendRealtimePv(){
         rt.mateRefining=true; rt.done=false; startRealtimeSearch(); }
       else if(extTimedOut&&!rt.done&&!rtPaused) maybeRealtime(); }
   }
+}
+function rtNeedsMateLine(){
+  const st=rtMateState();
+  return st.state==='line-incomplete'||
+    st.state==='bound-shorter-than-line';
 }
 function rtShouldRefine(unlimited,budget){
   const ev=effectiveRtEval();
@@ -880,8 +920,7 @@ function startRealtimeSearch(){
       rt.spentNodes=entry.search.totalNodes||0;
       rt.nodes=rt.spentNodes; rt.started=true; noteRtCarry();
       draw(); syncRealtimeUI();
-      const incomplete=Realtime.matePvIncomplete(rt.eval,rt.pv,
-        pvEndsInWin(rt.movesLen,rt.pv));
+      const incomplete=rtNeedsMateLine();
       if(rtShouldRefine(false,budget)){
         rt.mateRefining=true;
         if(incomplete){ rt.pendingRefine=true; extendRealtimePv();
@@ -943,8 +982,12 @@ function startRealtimeSearch(){
       saveAnaCache();
     }
     noteRtCarry();
-    const incomplete=Realtime.matePvIncomplete(rt.eval,rt.pv,
-      pvEndsInWin(rt.movesLen,rt.pv));
+    // A shortened bound over an older longer line needs the line
+    // reconstructed before more refinement, exactly like a
+    // truncated PV. Previously only truncation triggered this,
+    // so refinement shortened -M36 to -M30 over the 36-move line
+    // and render combined them (screenshot).
+    const incomplete=rtNeedsMateLine();
     const refine=rtShouldRefine(unlimited,budget);
     rt.mateRefining=refine||(unlimited&&!incomplete&&!oldMate&&!newMate);
     draw(); syncRealtimeUI();
@@ -1020,7 +1063,7 @@ function onRealtimeProgress(line){
       const boundEv=effectiveRtEval();
       const shorterWin=rt.mateRefining&&boundEv&&
         (boundEv.kind==='mate'||boundEv.kind==='mated')&&
-        pvEndsInWin(rt.movesLen,pv)&&pv.length<boundEv.plies;
+        pvEndsInWin(rt.movesLen,pv)&&pv.length<=boundEv.plies;
       if(pv.length&&(!rt.mateRefining||shorterWin)&&
          !(rt.extendedSig&&Realtime.isPrefix(pv,rt.pv))){
         rt.pv=pv; rt.extendedSig=null; rt.extendNote='';
@@ -1029,7 +1072,11 @@ function onRealtimeProgress(line){
     if(m){ const ev=Analysis.parseEvalToken(m[1]);
       const boundEv=effectiveRtEval();
       if(!rt.mateRefining||(ev&&(ev.kind==='mate'||ev.kind==='mated')&&
-         boundEv&&ev.plies<boundEv.plies)) rt.eval=ev; }
+         boundEv&&ev.plies<boundEv.plies)){
+        if(ev&&boundEv&&ev.plies<boundEv.plies){
+          rt.extendNote=''; rt.extendedSig=null;
+          rt.reconstructFailedSig=null; }
+        rt.eval=ev; } }
   }
   m=/^INFO DEPTH (\d+)/.exec(line); if(m) rt.depth=+m[1];
   m=/^INFO TOTALNODES (\d+)/.exec(line);
@@ -1240,7 +1287,8 @@ function moveGrade(i,budget){
     if(prevEv&&(prevEv.kind==='mate'||prevEv.kind==='mated')){
       const carried=Analysis.carryMateBound({moves:state.moves.slice(0,i-1),
         winnerBlack:Analysis.mateWinnerBlack(prevEv,i-1),bound:prevEv.plies,
-        pvFirst:prev.search.bestPv&&prev.search.bestPv[0]},
+        pvFirst:(prev.search.bestPv&&prev.search.bestPv.length<=prevEv.plies)?
+          prev.search.bestPv[0]:null},
         state.moves.slice(0,i));
       if(carried!=null) bestEval=Analysis.effectiveMateEval(bestEval,i,
         {winnerBlack:Analysis.mateWinnerBlack(prevEv,i-1),bound:carried},
@@ -1269,7 +1317,8 @@ function evalText(ev){ return Analysis.evalText(ev); }
 function candidateLine(entry,base){
   const s=entry.search;
   const fmt=c=>Rules.coordName(c.move.x,c.move.y)+' '+
-    evalText(base==null?c.eval:tightenedEval(c.eval,c.pv,base))+
+    evalText(base==null?c.eval:Analysis.mateDisplayState(c.eval,c.pv,
+      !!(c.pv&&c.pv.length&&pvEndsInWin(base,c.pv))).eval)+
     (c.depth!=null?'（深さ'+c.depth+'）':'');
   if(entry.researched&&entry.researched.results.length){
     const merged=Analysis.mergeResearched(s.candidates,entry.researched.results);
@@ -1372,20 +1421,31 @@ function renderAnalysis(){
   // 6.1 explanation: rule-based, from engine result + board patterns only
   const candForExplain=(g.before.researched&&g.before.researched.results.length)?
     Analysis.mergeResearched(s.candidates,g.before.researched.results):s.candidates;
-  const extKey=i+'|'+(s.bestPv||[]).map(p=>p.x+','+p.y).join(';');
-  const bestPvShown=(typeof pvExtendCache!=='undefined'&&pvExtendCache.get(extKey))||s.bestPv;
-  const bestPvNote=(typeof Realtime!=='undefined'&&Realtime.matePvIncomplete(s.bestEval,bestPvShown,
-    pvEndsInWin(i,bestPvShown||[])))?' …（続きは再生で最後まで調べる）':'';
+  const extKey=i+'|'+((g.bestEval||s.bestEval)&&
+    (g.bestEval||s.bestEval).plies)+'|'+
+    (s.bestPv||[]).map(p=>p.x+','+p.y).join(';');
+  const bestPvRaw=(typeof pvExtendCache!=='undefined'&&pvExtendCache.get(extKey))||s.bestPv;
+  const bestMate=Analysis.mateDisplayState(g.bestEval||s.bestEval,bestPvRaw,
+    !!(bestPvRaw&&bestPvRaw.length&&pvEndsInWin(i,bestPvRaw)));
+  const bestPvShown=bestMate.pv;
+  const bestPvNote=bestMate.state==='line-incomplete'?
+    ' …（続きは再生で最後まで調べる）':
+    bestMate.state==='bound-shorter-than-line'?' …（'+bestMate.note+'）':'';
   const actualPvRaw=[m].concat(g.after.search.bestPv||[]);
-  const actualPvShown=(typeof pvExtendCache!=='undefined'&&
-    pvExtendCache.get(i+'|'+actualPvRaw.map(p=>p.x+','+p.y).join(';')))||actualPvRaw;
-  const bestEvalShown=tightenedEval(g.bestEval||s.bestEval,bestPvShown,i);
-  const actualEvalShown=tightenedEval(g.actualEval,actualPvShown,i);
+  const actualPvCached=(typeof pvExtendCache!=='undefined'&&
+    pvExtendCache.get(i+'|'+(g.actualEval&&g.actualEval.plies)+'|'+
+      actualPvRaw.map(p=>p.x+','+p.y).join(';')))||actualPvRaw;
+  const actualMate=Analysis.mateDisplayState(g.actualEval,actualPvCached,
+    !!(actualPvCached.length&&pvEndsInWin(i,actualPvCached)));
+  const actualPvShown=actualMate.pv;
+  const bestEvalShown=bestMate.eval;
+  const actualEvalShown=actualMate.eval;
   const expl=Explain.explainMove({rule:state.rule,moves:state.moves.slice(0,i),
     moveIndex:i,actualMove:m,bestMove:s.bestMove,bestEval:bestEvalShown,
     actualEval:actualEvalShown,grade:g.grade,loss:g.loss,reason:g.reason,
     provisional:g.provisional,candidates:candForExplain,bestPv:bestPvShown,
-    opponentReply:g.after.search.bestMove,opponentPv:g.after.search.bestPv,
+    opponentReply:g.after.search.bestMove,
+    opponentPv:actualMate.state==='bound-shorter-than-line'?[]:g.after.search.bestPv,
     depth:s.depth,budget:g.before.budget});
   const header=(i+1)+'手目 '+(i%2===0?'黒':'白')+' '+Rules.coordName(m.x,m.y)+'：'+g.grade+
       (g.provisional?'（暫定）':'')+(g.reason?'　'+g.reason:'');
@@ -1406,10 +1466,10 @@ function renderAnalysis(){
   det.textContent=lines.join('\n');
   const rb=document.createElement('div');
   const b1=document.createElement('button'); b1.textContent='最善手の読み筋を再生';
-  b1.onclick=async()=>{ const pv=await maybeExtendPv(i,s.bestPv||[],s.bestEval);
+  b1.onclick=async()=>{ const pv=await maybeExtendPv(i,bestPvRaw||[],bestEvalShown);
     renderAnalysis(); startReplay(i,pv); };
   const b2=document.createElement('button'); b2.textContent='実際の着手の後の読み筋を再生';
-  b2.onclick=async()=>{ const pv=await maybeExtendPv(i,[m].concat(g.after.search.bestPv||[]),g.actualEval);
+  b2.onclick=async()=>{ const pv=await maybeExtendPv(i,actualPvCached,actualEvalShown);
     renderAnalysis(); startReplay(i,pv); };
   rb.appendChild(b1); rb.appendChild(b2);
   if(typeof Learning!=='undefined'){
@@ -1444,16 +1504,18 @@ function pvEndsInWin(base,pv){
 }
 async function maybeExtendPv(base,pv,evalObj){
   if(!evalObj||(evalObj.kind!=='mate'&&evalObj.kind!=='mated')) return pv;
-  if(pvEndsInWin(base,pv)) return pv;
-  const key=base+'|'+pv.map(m=>m.x+','+m.y).join(';');
+  const mate=Analysis.mateDisplayState(evalObj,pv,
+    !!(pv&&pv.length&&pvEndsInWin(base,pv)));
+  if(mate.state==='consistent') return pv;
+  const key=base+'|'+evalObj.plies+'|'+pv.map(m=>m.x+','+m.y).join(';');
   if(pvExtendCache.has(key)) return pvExtendCache.get(key);
   if(analyzing||pending||!workerReady) return pv;
   analyzing=true;
   const extStart=Date.now(), deadline=extStart+extDeadlineMs;
   let extTimedOut=false;
   try{
-    const extended=await Analysis.extendPv({
-      pv, matePlies:evalObj.plies, mateKind:evalObj.kind,
+    const runExtend=startPv=>Analysis.extendPv({
+      pv:startPv, matePlies:evalObj.plies, mateKind:evalObj.kind,
       isWin:p=>pvEndsInWin(base,p),
       searchBest:async cur=>{
         $('anaProgress').textContent='読み筋の続きを調べている（'+cur.length+
@@ -1465,9 +1527,16 @@ async function maybeExtendPv(base,pv,evalObj){
         if(r&&r.timeout){ extTimedOut=true; return null; }
         return r;
       }});
+    let extended=mate.state==='bound-shorter-than-line'?
+      await runExtend([]):await runExtend(pv);
+    if(pvEndsInWin(base,extended)&&extended.length>evalObj.plies&&
+       pvEndsInWin(base,pv)&&pv.length<extended.length) extended=pv;
     if(!extTimedOut) pvExtendCache.set(key,extended);
     $('anaProgress').textContent=pvEndsInWin(base,extended)?
-      '読み筋を最後まで調べた（'+extended.length+'手）。':
+      (extended.length>evalObj.plies?
+        '最速の読み筋は再構成できなかった（勝ちは'+evalObj.plies+
+          '手以内。再生する勝ち筋は'+extended.length+'手で最速ではない）。':
+        '読み筋を最後まで調べた（'+extended.length+'手）。'):
       extTimedOut?
         '読み筋は'+extended.length+'手まで（続き調べは'+
           Math.round((Date.now()-extStart)/1000)+'秒で打ち切り）。':
