@@ -407,13 +407,14 @@ function renderStatus(){ $('status').textContent=(statusMsg?statusMsg+'　':'')+
   (state&&state.mode==='aivai'&&!aivaiAuto&&!pending&&state.phase!=='finished'?
     '（一時停止中。「開始」か「1手進める」で進む）':''); }
 function draw(){
-  const cv=$('board'), size=Math.min(window.innerWidth*0.96,560,window.innerWidth<900?window.innerHeight*0.58:560), dpr=window.devicePixelRatio||1;
+  const cv=$('board'), avail=(cv.parentElement?cv.parentElement.clientWidth-parseFloat(getComputedStyle(cv.parentElement).paddingLeft)-parseFloat(getComputedStyle(cv.parentElement).paddingRight)-12:560),
+    size=Math.max(240,Math.min(window.innerWidth*0.96,560,avail,window.innerWidth<900?window.innerHeight*0.58:560)), dpr=window.devicePixelRatio||1;
   // Resizing a canvas reallocates its backing store; draw() runs up
   // to 10x/s during analysis progress, so only resize on change.
   if(cv._drawSize!==size||cv._drawDpr!==dpr){ cv._drawSize=size; cv._drawDpr=dpr;
     cv.style.width=size+'px'; cv.style.height=size+'px';
     cv.width=size*dpr; cv.height=size*dpr; }
-  const ctx=cv.getContext('2d'); ctx.scale(dpr,dpr);
+  const ctx=cv.getContext('2d'); ctx.setTransform(dpr,0,0,dpr,0,0); // reset: scale() would accumulate on reused canvas
   const geo=BoardView.geometry(size), pad=geo.pad, step=geo.step;
   ctx.fillStyle='#dcb35c'; ctx.fillRect(0,0,size,size);
   ctx.strokeStyle='#333'; ctx.lineWidth=1;
