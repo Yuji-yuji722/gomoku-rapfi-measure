@@ -235,10 +235,10 @@ select,button,input[type=number],input[type=text]{min-height:46px}
 <p class="note">通常対局のAIの探索局面数は上の「対局の探索局面数」で対局の途中でも自由に変えられる（初期値200万。考え中に変えた場合は次のAIの手から使う。中断も可能）。公式開局（五珠交代打ち）のAIの探索局面数は「開局の探索局面数」で自由に変えられる（初期値200万。候補10か所の評価と選択では、合計が設定値ほどになるよう分けて使う）。公式開局の手は分析の対象外。対局後の解析局面数は自由に変えられ（初期値50万）、「この手のみ」と「最初から」の両方に使う。コンピュータ同士では黒と白の探索局面数を別々に変えられ（初期値はどちらも200万。対局の途中でも変えられ、その色の次の手から使う）、一時停止・再開・1手進める・止めるができる。再読み込み後は止まった状態で戻る。リアルタイム分析は人間同士の対局で使う。入れると手が進むたびに現在の局面を自動で分析し、評価と読み筋を盤の近くに出し、読み筋の手を番号付きの半透明の石で盤に出す。表示は「表示off」「次の一手」「max（読み筋全部）」から選べる。詰みを読み切った場合は読み筋を最後（五連の完成）まで調べ直して出す。半透明の石の場所も押して置ける。探索局面数は10万・50万・200万・制限なしから選べ、制限なしでは手が進むか一時停止するか切るまで調べ続ける。「分析を一時停止」で読み筋を出したまま止め、「分析を再開」で同じ局面の分析を続ける。AIはブラウザ内で計算し、盤面をサーバーへ送らない。エンジン：Rapfi（GPL-3.0-or-later）、評価ネットワーク：CC0。詳細はリポジトリのREADMEを見る。</p></div></div>
 <script src="rules.js?v=2"></script>
 <script src="game.js?v=5"></script>
-<script src="analysis.js?v=11"></script>
+<script src="analysis.js?v=12"></script>
 <script src="explain.js?v=4"></script>
 <script src="boardview.js?v=3"></script>
 <script src="learning.js?v=2"></script>
 <script src="realtime.js?v=3"></script>
-<script src="app.js?v=29"></script>
+<script src="app.js?v=30"></script>
 </body></html>

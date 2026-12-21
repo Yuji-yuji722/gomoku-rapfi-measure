@@ -516,13 +516,34 @@ $('viewLatest').onclick=()=>{ viewUpTo=null; replay=null; $('replayCtl').style.d
 // until the position changes, pause, or toggle off). Pause keeps the
 // current PV overlay; resume restarts the search for the same position.
 // Scope is human-human only, so AI thinking in other modes is untouched.
-let rtOn=false, rtPaused=false, rt=null;
-// rt: {key,pv,eval,depth,nodes,done,started,budgetValue,movesLen}
-// Mate number is an engine upper bound; once the shown PV reaches five
-// in fewer moves, display that length instead (never a larger number
-// than the line on screen).
+let rtOn=false, rtPaused=false, rt=null, rtCarry=null;
+// rt: {key,pv,eval,depth,nodes,done,started,budgetValue,movesLen,
+//      carriedBound,carriedWinnerBlack}
+// Mate numbers are upper bounds from separate searches, so consecutive
+// positions can contradict each other (-M26, then +M31 one ply later).
+// Carry the proven bound along the game line: after the losing side
+// moves it drops by 1 (<=+M25), and the displayed number is the min
+// of engine bound, carried bound and shown PV length at five.
 function tightenedEval(ev,pv,base){
   return Analysis.tightenMate(ev,pv,!!(pv&&pv.length&&pvEndsInWin(base,pv)));
+}
+function rtCarryOf(){
+  return rt&&rt.carriedBound!=null?
+    {winnerBlack:rt.carriedWinnerBlack,bound:rt.carriedBound}:null;
+}
+function effectiveRtEval(){
+  if(!rt) return null;
+  return Analysis.effectiveMateEval(rt.eval,rt.movesLen,rtCarryOf(),
+    rt.pv,!!(rt.pv&&rt.pv.length&&pvEndsInWin(rt.movesLen,rt.pv)));
+}
+// Record the tightest proven bound at the current position so the
+// next position inherits bound-1 (see Analysis.carryMateBound).
+function noteRtCarry(){
+  const ev=effectiveRtEval();
+  if(!ev||(ev.kind!=='mate'&&ev.kind!=='mated')) return;
+  rtCarry={moves:state.moves.slice(0,rt.movesLen),
+    winnerBlack:Analysis.mateWinnerBlack(ev,rt.movesLen),
+    bound:ev.plies,pvFirst:rt.pv&&rt.pv.length?rt.pv[0]:null};
 }
 function rtBudgetValue(){ return ($('rtBudget')&&$('rtBudget').value)||'500000'; }
 function rtDisplayMode(){
@@ -551,7 +572,8 @@ function syncRealtimeUI(){
   if(!rt||rt.key!==currentRtKey()){
     info.textContent='リアルタイム分析（'+budgetLabel+'）：調べている…'; return; }
   const parts=[(rt.movesLen%2===0?'黒':'白')+'の手番'];
-  if(rt.eval) parts.push('評価 '+Analysis.evalText(tightenedEval(rt.eval,rt.pv,rt.movesLen)));
+  const shownEval=effectiveRtEval();
+  if(shownEval) parts.push('評価 '+Analysis.evalText(shownEval));
   if(rt.depth!=null) parts.push('深さ'+rt.depth);
   if(rt.nodes!=null) parts.push(rt.nodes.toLocaleString()+'局面');
   const disp=rtDisplayMode();
@@ -602,15 +624,21 @@ async function extensionCandidates(moves,remaining,winnerMover,kind,onPending,un
 async function extendRealtimePv(){
   if(!rt||rt.extending||rtPaused) return;
   const key=rt.key, base=rt.movesLen;
-  if(!Realtime.matePvIncomplete(rt.eval,rt.pv,pvEndsInWin(base,rt.pv))) return;
-  const sig=rt.pv.map(m=>m.x+','+m.y).join(';');
+  const ev=effectiveRtEval();
+  if(!ev||(ev.kind!=='mate'&&ev.kind!=='mated')) return;
+  const bound=ev.plies, winNow=pvEndsInWin(base,rt.pv);
+  // Extend a truncated PV, and also re-search from scratch when the
+  // shown line is longer than the proven (possibly carried) bound:
+  // the number must never exceed the bound, and the line should be
+  // the fastest one we can find within it.
+  if(winNow&&rt.pv.length<=bound){ noteRtCarry(); return; }
+  const sig=bound+'|'+rt.pv.map(m=>m.x+','+m.y).join(';');
   if(rt.extendedSig===sig) return;
   rt.extending=true; rt.extendNote='読み筋の続きを調べている…';
   draw(); syncRealtimeUI();
-  try{
-    const extended=await Analysis.extendPv({
-      pv:rt.pv.slice(),
-      matePlies:rt.eval.plies,mateKind:rt.eval.kind,
+  const runExtend=(startPv,showProgress)=>Analysis.extendPv({
+      pv:startPv.slice(),
+      matePlies:bound,mateKind:ev.kind,
       isWin:p=>pvEndsInWin(base,p),
       searchBest:async cur=>{
         // Cancelling the main search reloads the worker; a search posted
@@ -621,20 +649,33 @@ async function extendRealtimePv(){
           await new Promise(r=>setTimeout(r,100));
         }
         if(!rt||rt.key!==key||rtPaused) return null;
-        rt.pv=cur; draw(); syncRealtimeUI();
+        if(showProgress){ rt.pv=cur; draw(); syncRealtimeUI(); }
         const moves=state.moves.slice(0,base).concat(cur);
-        const winnerMover=(rt.eval.kind==='mate')===(cur.length%2===0);
-        const r=await extensionCandidates(moves,rt.eval.plies-cur.length,
+        const winnerMover=(ev.kind==='mate')===(cur.length%2===0);
+        const r=await extensionCandidates(moves,bound-cur.length,
           winnerMover,'realtime',()=>{
             if(pending){ pending.rtKey=key; pending.rtPvIdx=1; pending.rtExtend=true; } },
           Realtime.isUnlimited(rt.budgetValue));
         if(!r||!rt||rt.key!==key) return null;
         return r;
       }});
+  try{
+    let extended=winNow?rt.pv.slice():await runExtend(rt.pv,true);
     if(!rt||rt.key!==key) return;
-    rt.pv=extended; rt.eval=tightenedEval(rt.eval,extended,base); rt.extendedSig=(pvEndsInWin(base,extended)||!rtPaused)?sig:null;
+    if(pvEndsInWin(base,extended)&&extended.length>bound){
+      // Shown line is not fastest: build one from scratch, fastest
+      // candidates first, aiming to finish within the bound.
+      const faster=await runExtend([],false);
+      if(!rt||rt.key!==key) return;
+      if(pvEndsInWin(base,faster)&&faster.length<extended.length)
+        extended=faster;
+    }
+    rt.pv=extended; rt.extendedSig=(pvEndsInWin(base,extended)||!rtPaused)?sig:null;
+    noteRtCarry();
     rt.extendNote=pvEndsInWin(base,extended)?
-      '読み筋を最後まで調べた（'+extended.length+'手）':
+      (extended.length>bound?
+        '読み筋は'+extended.length+'手（最速ではない。勝ちは'+bound+'手以内）':
+        '読み筋を最後まで調べた（'+extended.length+'手）'):
       '読み筋は'+extended.length+'手まで（続きを調べ切れなかった）';
   } finally {
     if(rt&&rt.key===key){ rt.extending=false; draw(); syncRealtimeUI(); }
@@ -648,7 +689,7 @@ function startRealtimeSearch(){
     const entry=anaCache.get(anaKey(rt.movesLen,nodes));
     if(entry){ rt.pv=entry.search.bestPv||[]; rt.eval=entry.search.bestEval;
       rt.depth=entry.search.depth; rt.nodes=entry.search.totalNodes;
-      rt.done=true; rt.started=true; draw(); syncRealtimeUI(); extendRealtimePv(); return; }
+      rt.done=true; rt.started=true; noteRtCarry(); draw(); syncRealtimeUI(); extendRealtimePv(); return; }
   }
   if(!workerReady){ syncRealtimeUI(); return; } // ready handler retries
   rt.started=true;
@@ -668,6 +709,7 @@ function startRealtimeSearch(){
         {search,wallMs:r.wallMs,budget:nodes});
       saveAnaCache();
     }
+    noteRtCarry();
     draw(); syncRealtimeUI();
     extendRealtimePv();
   });
@@ -687,10 +729,17 @@ function maybeRealtime(){
     else if(rt.done&&!rtPaused) extendRealtimePv(); // retry after worker reload
     syncRealtimeUI(); return;
   }
-  // position or budget changed: drop the old result, analyse the new one
+  // position or budget changed: drop the old result, analyse the new one.
+  // Carry the proven mate bound from the previous position of this
+  // game line (bound-1 after the losing side moved); undo, branch,
+  // import and new game reset it (carryMateBound returns null).
   if(pending&&pending.kind==='realtime') cancelRealtimeSearch();
+  const carried=Analysis.carryMateBound(rtCarry,state.moves);
+  const carriedWinnerBlack=carried!=null?rtCarry.winnerBlack:null;
+  if(carried==null) rtCarry=null;
   rt={key,pv:[],eval:null,depth:null,nodes:null,done:false,started:false,
-    budgetValue:rtBudgetValue(),movesLen:state.moves.length,extending:false,extendNote:'',extendedSig:null};
+    budgetValue:rtBudgetValue(),movesLen:state.moves.length,extending:false,extendNote:'',extendedSig:null,
+    carriedBound:carried,carriedWinnerBlack};
   draw(); // clear the old overlay at once; stale results never show
   if(!rtPaused) startRealtimeSearch();
   syncRealtimeUI();
@@ -719,14 +768,14 @@ function onRealtimeProgress(line){
   }
   m=/^INFO DEPTH (\d+)/.exec(line); if(m) rt.depth=+m[1];
   m=/^INFO TOTALNODES (\d+)/.exec(line); if(m) rt.nodes=+m[1];
+  if(rt.pv&&rt.pv.length) noteRtCarry();
   draw(); syncRealtimeUI();
   // A proven mate with a truncated PV (e.g. -M22 but only 11 stones)
   // must not stay on screen while the search runs on: stop the search
   // and extend the line to the five completion instead. This applies
   // to every budget, not only 制限なし (which never completes).
   if(!rt.extending&&rt.pv&&rt.pv.length&&
-     Realtime.matePvIncomplete(rt.eval,rt.pv,pvEndsInWin(rt.movesLen,rt.pv))&&
-     rt.extendedSig!==rt.pv.map(m=>m.x+','+m.y).join(';')){
+     Realtime.matePvIncomplete(effectiveRtEval(),rt.pv,pvEndsInWin(rt.movesLen,rt.pv))){
     cancelRealtimeSearch();
     rt.done=true; rt.started=false;
     extendRealtimePv();
@@ -862,11 +911,36 @@ function moveGrade(i,budget){
   const before=anaCache.get(anaKey(i,budget));
   const after=anaCache.get(anaKey(i+1,budget));
   if(!before||!after) return null;
-  const actualEval=Analysis.negate(after.search.bestEval);
+  // Mate bounds must agree across consecutive analysed positions:
+  // cap this position's bound by the previous position's proven
+  // bound-1, and the actual move's bound by this position's bound.
+  let bestEval=before.search.bestEval;
+  if(i>0){
+    const prev=anaCache.get(anaKey(i-1,budget));
+    const prevEv=prev&&prev.search.bestEval;
+    if(prevEv&&(prevEv.kind==='mate'||prevEv.kind==='mated')){
+      const carried=Analysis.carryMateBound({moves:state.moves.slice(0,i-1),
+        winnerBlack:Analysis.mateWinnerBlack(prevEv,i-1),bound:prevEv.plies,
+        pvFirst:prev.search.bestPv&&prev.search.bestPv[0]},
+        state.moves.slice(0,i));
+      if(carried!=null) bestEval=Analysis.effectiveMateEval(bestEval,i,
+        {winnerBlack:Analysis.mateWinnerBlack(prevEv,i-1),bound:carried},
+        before.search.bestPv,pvEndsInWin(i,before.search.bestPv||[]));
+    }
+  }
+  let actualEval=Analysis.negate(after.search.bestEval);
+  if(bestEval&&(bestEval.kind==='mate'||bestEval.kind==='mated')){
+    const moverBlack=i%2===0;
+    const winnerBlack=Analysis.mateWinnerBlack(bestEval,i);
+    if(moverBlack!==winnerBlack||
+        (before.search.bestPv&&state.moves[i].x===before.search.bestPv[0].x&&
+         state.moves[i].y===before.search.bestPv[0].y))
+      actualEval=Analysis.capMateEval(actualEval,bestEval.plies);
+  }
   const g=Analysis.gradeMove({actualMove:state.moves[i],bestMove:before.search.bestMove,
-    bestEval:before.search.bestEval,actualEval,
+    bestEval,actualEval,
     nodesUsed:before.search.totalNodes,nodeBudget:budget});
-  return {...g,before,after,actualEval};
+  return {...g,before,after,actualEval,bestEval};
 }
 function evalText(ev){ return Analysis.evalText(ev); }
 
@@ -985,7 +1059,7 @@ function renderAnalysis(){
   const actualPvRaw=[m].concat(g.after.search.bestPv||[]);
   const actualPvShown=(typeof pvExtendCache!=='undefined'&&
     pvExtendCache.get(i+'|'+actualPvRaw.map(p=>p.x+','+p.y).join(';')))||actualPvRaw;
-  const bestEvalShown=tightenedEval(s.bestEval,bestPvShown,i);
+  const bestEvalShown=tightenedEval(g.bestEval||s.bestEval,bestPvShown,i);
   const actualEvalShown=tightenedEval(g.actualEval,actualPvShown,i);
   const expl=Explain.explainMove({rule:state.rule,moves:state.moves.slice(0,i),
     moveIndex:i,actualMove:m,bestMove:s.bestMove,bestEval:bestEvalShown,

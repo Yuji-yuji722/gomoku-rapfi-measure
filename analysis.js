@@ -170,8 +170,66 @@
   function tightenMate(ev,pv,endsInWin){
     if(!ev||(ev.kind!=='mate'&&ev.kind!=='mated')) return ev;
     if(!endsInWin||!pv||!pv.length) return ev;
-    return {kind:ev.kind,plies:pv.length,
-      text:(ev.kind==='mate'?'+M':'-M')+pv.length};
+    // The proven bound and the shown line are both upper bounds on the
+    // mate; display the smaller. A longer shown PV is a non-fastest
+    // line, not evidence the mate takes that long (2026-12-21:
+    // -M26 then +M31 after one ply is impossible; bound must carry).
+    const plies=Math.min(ev.plies,pv.length);
+    return {kind:ev.kind,plies,
+      text:(ev.kind==='mate'?'+M':'-M')+plies};
+  }
+  // Mate bound carried across consecutive positions of one game line.
+  // prev: {moves, winnerBlack, bound, pvFirst} = mate proven within
+  // `bound` plies at prev.moves. After the losing side moves, the
+  // bound drops by 1 whatever they play. After the winning side
+  // moves, it drops by 1 only if they followed the proven PV first
+  // move; a deviation may throw the mate away, so the carry resets.
+  // Undo / branch / import (moves not an extension of prev.moves)
+  // also reset. Returns the bound at `moves`, or null.
+  function mateWinnerBlack(ev,movesLen){
+    if(!ev||(ev.kind!=='mate'&&ev.kind!=='mated')) return null;
+    const moverBlack=movesLen%2===0;
+    return ev.kind==='mate'?moverBlack:!moverBlack;
+  }
+  function carryMateBound(prev,moves){
+    if(!prev||!moves||moves.length<prev.moves.length) return null;
+    for(let i=0;i<prev.moves.length;i++)
+      if(moves[i].x!==prev.moves[i].x||moves[i].y!==prev.moves[i].y)
+        return null; // branch / import / different game
+    let bound=prev.bound;
+    for(let ply=prev.moves.length;ply<moves.length;ply++){
+      const moverBlack=ply%2===0;
+      if(moverBlack===prev.winnerBlack){
+        const first=ply===prev.moves.length?prev.pvFirst:null;
+        if(!first||moves[ply].x!==first.x||moves[ply].y!==first.y)
+          return null; // winner deviated: mate no longer proven
+      }
+      bound--;
+      if(bound<0) return null;
+    }
+    return bound;
+  }
+  function capMateEval(ev,bound){
+    if(!ev||(ev.kind!=='mate'&&ev.kind!=='mated')||bound==null) return ev;
+    const plies=Math.min(ev.plies,bound);
+    return {kind:ev.kind,plies,text:(ev.kind==='mate'?'+M':'-M')+plies};
+  }
+  // Displayed mate eval: min(engine bound, carried bound, PV length
+  // when it reaches five). A carried bound also proves the mate
+  // before the new search does, so it supplies the eval then.
+  function effectiveMateEval(ev,movesLen,carry,pv,endsInWin){
+    let out=tightenMate(ev,pv,endsInWin);
+    if(!carry||carry.bound==null) return out;
+    const winnerBlack=carry.winnerBlack;
+    if(!out||(out.kind!=='mate'&&out.kind!=='mated')){
+      const moverBlack=movesLen%2===0;
+      const kind=winnerBlack===moverBlack?'mate':'mated';
+      out={kind,plies:carry.bound,
+        text:(kind==='mate'?'+M':'-M')+carry.bound};
+      return tightenMate(out,pv,endsInWin);
+    }
+    if(mateWinnerBlack(out,movesLen)!==winnerBlack) return out;
+    return capMateEval(out,carry.bound);
   }
   function evalText(ev){
     if(!ev) return '未確定';
@@ -317,7 +375,7 @@
     }
     return trimToWin(pv,o.isWin);
   }
-  const api={parseEvalToken,score,negate,statusOf,parseSearch,gradeMove,positionKey,extendPv,tightenMate,chooseExtensionCandidate,sortedExtensionCandidates,trimToWin,
+  const api={parseEvalToken,score,negate,statusOf,parseSearch,gradeMove,positionKey,extendPv,tightenMate,mateWinnerBlack,carryMateBound,capMateEval,effectiveMateEval,chooseExtensionCandidate,sortedExtensionCandidates,trimToWin,
     BOUNDARIES,ENGINE_VERSION,evalText,mergeResearched,serializeCache,deserializeCache,
     CACHE_MAX_ENTRIES,CACHE_MAX_CHARS};
   if(typeof module!=='undefined'&&module.exports) module.exports=api; else root.Analysis=api;
