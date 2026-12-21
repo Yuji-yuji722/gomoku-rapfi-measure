@@ -34,32 +34,56 @@
   }
   const coord=s=>{ const m=/^(\d+),(\d+)$/.exec(s||''); return m?{x:+m[1],y:+m[2]}:null; };
   // Parse one YXNBEST search output (array of lines).
+  // Node budget vs displayed nodes (2026-12-21): the engine does search
+  // to the budget, but it stops mid-MultiPV-set when the budget hits.
+  // E.g. budget 2,000,000: depth 19 PV0 finished at 1,506,309 nodes,
+  // PV1..4 were still running when 2,000,000 was reached, so no further
+  // INFO block was printed and the last complete block showed only
+  // 1,506,309. The true total is in the final MESSAGE line
+  // ("Node 2000K", truncated to K by Rapfi nodesText). Taking
+  // totalNodes from the last block therefore under-reports and looks
+  // like the search stopped early. Use the maximum of every
+  // TOTALNODES seen and the MESSAGE node count.
   function parseSearch(lines){
     const blocks=[]; let cur=null, finalMove=null, finalEval=null, totalNodes=null;
+    const noteNodes=n=>{ if(n!=null&&isFinite(n))
+      totalNodes=totalNodes==null?n:Math.max(totalNodes,n); };
     for(const line of lines){
       let m=/^INFO PV (\d+)$/.exec(line);
       if(m){ cur={idx:+m[1]}; continue; }
       if(cur){
         m=/^INFO NUMPV (\d+)/.exec(line); if(m) cur.numPv=+m[1];
         m=/^INFO DEPTH (\d+)/.exec(line); if(m) cur.depth=+m[1];
-        m=/^INFO TOTALNODES (\d+)/.exec(line); if(m) cur.totalNodes=+m[1];
+        m=/^INFO TOTALNODES (\d+)/.exec(line);
+        if(m){ cur.totalNodes=+m[1]; noteNodes(cur.totalNodes); }
         m=/^INFO EVAL (\S+)/.exec(line); if(m) cur.eval=parseEvalToken(m[1]);
         m=/^INFO BESTLINE (.+)$/.exec(line);
         if(m) cur.pv=m[1].trim().split(/\s+/).map(coord).filter(Boolean);
         if(line==='INFO PV DONE'){ if(cur.pv&&cur.pv.length) blocks.push(cur); cur=null; }
         continue;
       }
-      m=/^MESSAGE Speed .*Eval (\S+) \| Node (\S+)/.exec(line);
-      if(m){ finalEval=parseEvalToken(m[1]); }
+      m=/^MESSAGE Speed .*Eval (\S+) \| Node (\d+(?:\.\d+)?)([KM]?)/.exec(line);
+      if(m){ finalEval=parseEvalToken(m[1]);
+        noteNodes(Math.round(parseFloat(m[2])*
+          (m[3]==='M'?1000000:m[3]==='K'?1000:1))); }
       if(/^\d+,\d+$/.exec(line)) finalMove=coord(line);
     }
-    // last complete PV set: scan backwards collecting distinct idx until idx repeats
-    const seen=new Set(), candBlocks=[];
-    for(let i=blocks.length-1;i>=0;i--){
-      const b=blocks[i];
-      if(seen.has(b.idx)) break;
-      seen.add(b.idx); candBlocks.unshift(b);
-      if(b.idx===0) break;
+    // Candidate blocks: the last MultiPV set may be partial (budget hit
+    // mid-set, e.g. only PV0 of the deepest depth). Then keep the
+    // previous complete set for the other candidates and replace its
+    // PV0 with the newest deepest block, instead of losing candidates.
+    const sets=[]; let set=null;
+    for(const b of blocks){
+      if(b.idx===0||!set){ set=[]; sets.push(set); }
+      if(!set.some(x=>x.idx===b.idx)) set.push(b);
+    }
+    let candBlocks=sets.length?sets[sets.length-1]:[];
+    const want=candBlocks.length&&candBlocks[0].numPv?candBlocks[0].numPv:null;
+    if(want&&candBlocks.length<want&&sets.length>1){
+      const prev=sets[sets.length-2];
+      const byIdx=new Map(prev.map(b=>[b.idx,b]));
+      for(const b of candBlocks) byIdx.set(b.idx,b);
+      candBlocks=[...byIdx.values()].sort((a,b)=>a.idx-b.idx);
     }
     let candidates=candBlocks.map(b=>({move:b.pv[0],eval:b.eval,pv:b.pv,depth:b.depth}));
     // de-duplicate by move, keep first (best-ranked) occurrence
@@ -75,8 +99,6 @@
     else if(bestMove) bestPv=[bestMove];
     if(bestMove&&!match)
       candidates.unshift({move:bestMove,eval:bestEval,pv:bestPv,depth:null});
-    const lastBlock=blocks[blocks.length-1];
-    totalNodes=lastBlock?lastBlock.totalNodes:null;
     return {bestMove,bestEval,bestPv,candidates,
       depth:candBlocks.length?Math.max(...candBlocks.map(b=>b.depth||0)):null,
       totalNodes};
@@ -134,7 +156,7 @@
   }
   // Engine identity for saved analysis: bump when engine/network changes so
   // stale results from a different engine are never restored.
-  const ENGINE_VERSION='rapfi-1387d11-mix9svq-1';
+  const ENGINE_VERSION='rapfi-1387d11-mix9svq-2';
   // 5.6: mate distance is an upper bound ("within n plies"), not exact.
   // Evidence (2026-12-21): Rapfi types.h encodes mate_in(ply)=VALUE_MATE-ply
   // and iohelper prints +M(VALUE_MATE-value); the search returns the first
