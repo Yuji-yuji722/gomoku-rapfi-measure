@@ -38,10 +38,10 @@ function startWorker(){
   workerReady=false; worker=new Worker('app-worker.js');
   worker.onmessage=ev=>{ const d=ev.data;
     if(d.type==='ready'){ workerReady=true; render(); maybeAI(); maybeRealtime(); }
-    else if(d.type==='progress'&&pending&&pending.kind==='realtime'){
+    else if(d.type==='progress'&&pending&&d.id===pending.id&&pending.kind==='realtime'){
       onRealtimeProgress(d.line);
     }
-    else if(d.type==='progress'&&pending&&pending.kind==='play'){
+    else if(d.type==='progress'&&pending&&d.id===pending.id&&pending.kind==='play'){
       thinkInfo=thinkInfo||{};
       let m=/INFO BESTLINE\s+(.+)$/.exec(d.line);
       if(m){ const pv=m[1].trim().split(/\s+/).map(s=>{const q=/(\d+),(\d+)/.exec(s);return q?{x:+q[1],y:+q[2]}:null;}).filter(Boolean);
@@ -517,6 +517,44 @@ $('viewLatest').onclick=()=>{ viewUpTo=null; replay=null; $('replayCtl').style.d
 // current PV overlay; resume restarts the search for the same position.
 // Scope is human-human only, so AI thinking in other modes is untouched.
 let rtOn=false, rtPaused=false, rt=null, rtCarry=null;
+// Position cache: every completed search is recorded by board+rule,
+// together with the positions along its PV (eval stepped down the
+// line, remaining PV attached). Revisiting a position (undo, move
+// along the PV, extension continuation) reuses the record instead
+// of recomputing what the engine already worked out. The worker
+// itself is also kept alive so Rapfi's transposition table
+// persists across searches (see cancelRealtimeSearch).
+const posCache=new Map();
+function posCacheKey(moves){ return state.rule+'|'+moves.map(m=>m.x+','+m.y).join(';'); }
+function cacheSearchResult(moves,search,budget){
+  if(!search||!search.bestEval) return;
+  const put=(mv,entry)=>{
+    const k=posCacheKey(mv), old=posCache.get(k);
+    if(old&&(old.budget||0)>=(entry.budget||0)&&
+       !(entry.search.bestEval&&(entry.search.bestEval.kind==='mate'||entry.search.bestEval.kind==='mated')))
+      return;
+    posCache.set(k,entry);
+  };
+  put(moves,{search,budget:budget||0});
+  const pv=search.bestPv||[];
+  for(let i=1;i<pv.length;i++){
+    let ev=search.bestEval;
+    for(let j=0;j<i;j++) ev=Analysis.negate(ev);
+    if(ev&&(ev.kind==='mate'||ev.kind==='mated')) ev={kind:ev.kind,plies:Math.max(0,ev.plies-2*i),text:(ev.kind==='mate'?'+M':'-M')+Math.max(0,ev.plies-2*i)};
+    put(moves.concat(pv.slice(0,i)),{budget:budget||0,search:{
+      bestMove:pv[i],bestEval:ev,bestPv:pv.slice(i),
+      candidates:[{move:pv[i],eval:ev,pv:pv.slice(i)}],
+      depth:search.depth,totalNodes:search.totalNodes}});
+  }
+  while(posCache.size>600) posCache.delete(posCache.keys().next().value);
+}
+function cachedSearchResult(moves,minBudget){
+  const e=posCache.get(posCacheKey(moves));
+  if(!e) return null;
+  const ev=e.search.bestEval;
+  if(ev&&(ev.kind==='mate'||ev.kind==='mated')) return e;
+  return (e.budget||0)>=(minBudget||0)?e:null;
+}
 // rt: {key,pv,eval,depth,nodes,done,started,budgetValue,movesLen,
 //      carriedBound,carriedWinnerBlack}
 // Mate numbers are upper bounds from separate searches, so consecutive
@@ -533,13 +571,22 @@ function rtCarryOf(){
 }
 function effectiveRtEval(){
   if(!rt) return null;
+  // A completed search that finds no mate contradicts a carried
+  // bound: the carry was only as good as the original claim, and
+  // one false claim must not propagate down the whole game
+  // (traced 2026-12-21: +M43 at depth 2 / 90 nodes was carried
+  // only; the engine eval there is +584, no mate at all).
+  if(rt.done&&rt.eval&&rt.eval.kind==='eval') return rt.eval;
   return Analysis.effectiveMateEval(rt.eval,rt.movesLen,rtCarryOf(),
     rt.pv,!!(rt.pv&&rt.pv.length&&pvEndsInWin(rt.movesLen,rt.pv)));
 }
 // Record the tightest proven bound at the current position so the
 // next position inherits bound-1 (see Analysis.carryMateBound).
 function noteRtCarry(){
-  const ev=effectiveRtEval();
+  // Only an engine-proven mate at THIS position seeds the carry;
+  // a carried-only bound never re-seeds itself.
+  const ev=(rt.eval&&(rt.eval.kind==='mate'||rt.eval.kind==='mated'))?
+    effectiveRtEval():null;
   if(!ev||(ev.kind!=='mate'&&ev.kind!=='mated')) return;
   rtCarry={moves:state.moves.slice(0,rt.movesLen),
     winnerBlack:Analysis.mateWinnerBlack(ev,rt.movesLen),
@@ -588,8 +635,19 @@ function syncRealtimeUI(){
   info.textContent='リアルタイム分析（'+budgetLabel+'、'+stateLabel+'）：'+parts.join('、');
 }
 function cancelRealtimeSearch(){
+  // Fundamental reuse (2026-12-21): never terminate the worker to
+  // cancel. Termination destroys Rapfi's transposition table (the
+  // record of everything already searched) and reloads 40MB of
+  // weights, so the next search redoes existing computation and a
+  // mate proven via TT hits can no longer be extended. The worker
+  // is single-threaded and synchronous: a posted search simply
+  // queues behind the running one, TT intact (START keeps TT:
+  // Engine.clear(false) does not clear it). Mark the pending
+  // search stale and resolve it interrupted; its late result and
+  // progress are dropped by id. Unlimited search runs in slices
+  // (see startRealtimeSearch) so the queue delay is bounded.
   if(pending&&pending.kind==='realtime'){
-    pending=null; worker.terminate(); startWorker();
+    const p=pending; pending=null; p.resolve({interrupted:true,lines:[]});
   }
   if(rt) rt.started=false;
 }
@@ -609,6 +667,14 @@ function cancelRealtimeSearch(){
 const EXT_BUDGETS=[100000,500000,2000000];
 let extDeadlineMs=45000; // overall extension budget (test-adjustable)
 async function extensionCandidates(moves,remaining,winnerMover,kind,onPending,deadline,onBudget){
+  const cached=cachedSearchResult(moves,0);
+  if(cached){
+    const cands=cached.search.candidates&&cached.search.candidates.length?
+      cached.search.candidates:
+      (cached.search.bestMove?[{move:cached.search.bestMove,eval:cached.search.bestEval}]:[]);
+    if(Analysis.sortedExtensionCandidates(cands,remaining,winnerMover).length)
+      return {candidates:cands};
+  }
   for(const budget of EXT_BUDGETS){
     const left=deadline?deadline-Date.now():null;
     if(left!=null&&left<=0) return {candidates:[],timeout:true};
@@ -619,6 +685,7 @@ async function extensionCandidates(moves,remaining,winnerMover,kind,onPending,de
     if(r.timeout) return {candidates:[],timeout:true};
     if(r.interrupted) return null;
     const search=Analysis.parseSearch(r.lines||[]);
+    cacheSearchResult(moves,search,budget);
     const cands=search.candidates&&search.candidates.length?search.candidates:
       (search.bestMove?[{move:search.bestMove,eval:search.bestEval}]:[]);
     // Any mate candidate is enough to proceed (bound-based rejection
@@ -717,7 +784,18 @@ async function extendRealtimePv(){
 }
 function startRealtimeSearch(){
   if(!rt||rt.done||rtPaused||pending||analyzing) return;
-  const nodes=Realtime.budgetNodes(rt.budgetValue);
+  const unlimited=Realtime.isUnlimited(rt.budgetValue);
+  // Unlimited runs in doubling slices on the same live worker:
+  // between slices a move/pause takes effect without terminating
+  // the engine, and each deeper slice reuses the transposition
+  // table the previous slices filled.
+  const nodes=unlimited?(rt.sliceNodes||500000):Realtime.budgetNodes(rt.budgetValue);
+  const cached=cachedSearchResult(state.moves,unlimited?Infinity:nodes);
+  if(cached&&!unlimited){
+    rt.pv=cached.search.bestPv||[]; rt.eval=cached.search.bestEval;
+    rt.depth=cached.search.depth; rt.nodes=cached.search.totalNodes;
+    rt.done=true; rt.started=true; noteRtCarry(); draw(); syncRealtimeUI(); extendRealtimePv(); return;
+  }
   // reuse a saved analysis of this position at the same budget
   if(!Realtime.isUnlimited(rt.budgetValue)&&typeof anaCache!=='undefined'){
     const entry=anaCache.get(anaKey(rt.movesLen,nodes));
@@ -736,8 +814,12 @@ function startRealtimeSearch(){
     rt.started=false;
     if(r.interrupted){ syncRealtimeUI(); return; }
     const search=Analysis.parseSearch(r.lines||[]);
+    cacheSearchResult(state.moves.slice(0,rt.movesLen),search,nodes);
     rt.pv=search.bestPv||[]; rt.eval=search.bestEval;
-    rt.depth=search.depth; rt.nodes=search.totalNodes; rt.done=true;
+    rt.depth=search.depth; rt.nodes=search.totalNodes;
+    const mateIncomplete=Realtime.matePvIncomplete(search.bestEval,rt.pv,
+      pvEndsInWin(rt.movesLen,rt.pv));
+    rt.done=!unlimited||mateIncomplete;
     if(!Realtime.isUnlimited(rt.budgetValue)&&typeof anaCache!=='undefined'){
       anaCache.set(anaKey(rt.movesLen,nodes),
         {search,wallMs:r.wallMs,budget:nodes});
@@ -745,7 +827,8 @@ function startRealtimeSearch(){
     }
     noteRtCarry();
     draw(); syncRealtimeUI();
-    extendRealtimePv();
+    if(rt.done) extendRealtimePv();
+    else { rt.sliceNodes=Math.min(nodes*2,64000000); startRealtimeSearch(); }
   });
 }
 function maybeRealtime(){
@@ -815,12 +898,11 @@ function onRealtimeProgress(line){
   // must not stay on screen while the search runs on: stop the search
   // and extend the line to the five completion instead. This applies
   // to every budget, not only 制限なし (which never completes).
-  if(!rt.extending&&rt.pv&&rt.pv.length&&
-     Realtime.matePvIncomplete(effectiveRtEval(),rt.pv,pvEndsInWin(rt.movesLen,rt.pv))){
-    cancelRealtimeSearch();
-    rt.done=true; rt.started=false;
-    extendRealtimePv();
-  }
+  // A mate claim during a slice does not cancel anything: the
+  // slice finishes (bounded), then extension runs on the same
+  // live worker with the transposition table intact. Cancelling
+  // here used to terminate the worker and destroy exactly the
+  // record that proved the mate.
 }
 if($('rtToggle')) $('rtToggle').onclick=()=>{
   rtOn=!rtOn;
