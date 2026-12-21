@@ -3,45 +3,79 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>五目並べ・連珠 対局</title>
 <style>
+/* 9.2 UI redesign: Cult UI / Motion Primitives style, hand-written plain CSS.
+   No React/Tailwind/library. Warm stone identity kept; board untouched. */
+:root{
+--bg:#f4f1ea;--surface:#fffdf9;--surface2:#faf6ee;--ink:#29241d;--muted:#756a5a;
+--line:#e2d9c8;--line2:#cfc2a8;--accent:#4a3b26;--accent-hi:#5d4b31;--ring:rgba(122,95,55,.45);
+--shadow:0 1px 2px rgba(61,47,29,.06),0 8px 24px -12px rgba(61,47,29,.18);
+--r:14px;--r-sm:10px;
+}
 *{box-sizing:border-box}
-html{overflow-anchor:none}
-body{font-family:"Hiragino Kaku Gothic ProN","Yu Gothic",sans-serif;margin:0;padding:14px 16px 28px;background:#f3eee3;color:#2b2620;line-height:1.55}
-h1{font-size:20px;margin:2px 0 10px;letter-spacing:.04em;color:#3d2f1d}
-h3{font-size:16px;margin:2px 0 10px;color:#3d2f1d;border-bottom:2px solid #d8c9a3;padding-bottom:6px}
-.controls{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:10px}
-label{font-size:14px;color:#55483a}
-select,button{font-size:15px;min-height:42px;padding:8px 14px;border-radius:8px;border:1px solid #b8a888;background:#fffdf7;color:#2b2620;cursor:pointer}
-button:hover{background:#f7efdb} button:active{background:#ecdfc2}
-button:disabled{opacity:.45;cursor:default}
-#new,#anaPosition{background:#5c4a2e;color:#fff8ea;border-color:#5c4a2e;font-weight:600}
-#new:hover,#anaPosition:hover{background:#6d5838}
-.layout{display:grid;grid-template-columns:minmax(0,572px) minmax(0,1fr);gap:20px;align-items:start;max-width:1280px;width:100%}
-.boardCol{position:sticky;top:8px;width:100%;min-width:0;background:#f3eee3;padding-bottom:6px;z-index:2}
-#board{display:block;margin:0 auto;touch-action:manipulation;max-width:100%;border:6px solid #8a6b3f;border-radius:4px;box-shadow:0 4px 18px rgba(61,47,29,.28)}
-.sideCol{min-width:0;background:#fffdf7;border:1px solid #ddd0b4;border-radius:12px;padding:14px 16px;box-shadow:0 2px 10px rgba(61,47,29,.08)}
-#status{font-size:16px;font-weight:600;margin:8px 0;height:calc(1.55em*3);overflow:hidden;overflow-wrap:anywhere}
+html{overflow-anchor:none;-webkit-text-size-adjust:100%}
+body{font-family:-apple-system,BlinkMacSystemFont,"Hiragino Kaku Gothic ProN","Yu Gothic",sans-serif;
+margin:0;padding:20px 18px 36px;background:var(--bg);color:var(--ink);line-height:1.55;
+-webkit-font-smoothing:antialiased}
+.wrap{max-width:1280px;margin:0 auto}
+header.top{display:flex;align-items:baseline;gap:14px;flex-wrap:wrap;margin:2px 2px 14px}
+h1{font-size:21px;font-weight:700;margin:0;letter-spacing:.02em;color:var(--ink)}
+.top .sub{font-size:13px;color:var(--muted)}
+h3{font-size:15px;font-weight:700;margin:2px 0 12px;color:var(--ink);letter-spacing:.02em;
+border-bottom:1px solid var(--line);padding-bottom:8px}
+.toolbar{background:var(--surface);border:1px solid var(--line);border-radius:var(--r);
+box-shadow:var(--shadow);padding:12px 14px;margin-bottom:16px}
+.controls{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.toolbar .controls{margin:0}
+label{font-size:12.5px;font-weight:600;color:var(--muted);display:inline-flex;align-items:center;gap:6px}
+select,button,input[type=number],input[type=text]{font:inherit;font-size:14.5px;min-height:42px;
+padding:8px 13px;border-radius:var(--r-sm);border:1px solid var(--line2);background:#fff;color:var(--ink)}
+select{cursor:pointer;appearance:none;-webkit-appearance:none;padding-right:30px;
+background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6'%3E%3Cpath d='M1 1l4 4 4-4' fill='none' stroke='%23756a5a' stroke-width='1.6' stroke-linecap='round'/%3E%3C/svg%3E");
+background-repeat:no-repeat;background-position:right 11px center}
+input[type=number]{width:132px;font-variant-numeric:tabular-nums}
+button{cursor:pointer;font-weight:500;transition:background .15s ease,border-color .15s ease,transform .08s ease,box-shadow .15s ease}
+button:hover{background:var(--surface2);border-color:#b7a888}
+button:active{transform:translateY(1px)}
+button:disabled{opacity:.42;cursor:default;transform:none}
+:focus-visible{outline:none;box-shadow:0 0 0 3px var(--ring);border-color:#a98f63}
+#new,#anaPosition{background:var(--accent);color:#fff8ea;border-color:var(--accent);font-weight:600;
+box-shadow:0 1px 2px rgba(61,47,29,.25)}
+#new:hover,#anaPosition:hover{background:var(--accent-hi)}
+.layout{display:grid;grid-template-columns:minmax(0,572px) minmax(0,1fr);gap:18px;align-items:start;width:100%}
+.boardCol{position:sticky;top:10px;width:100%;min-width:0;background:var(--surface);
+border:1px solid var(--line);border-radius:var(--r);box-shadow:var(--shadow);padding:14px;z-index:2}
+#board{display:block;margin:0 auto;touch-action:manipulation;max-width:100%;
+border:6px solid #8a6b3f;border-radius:8px;box-shadow:0 6px 20px -6px rgba(61,47,29,.35)}
+.boardCol .controls{margin-top:10px}
+.sideCol{min-width:0;background:var(--surface);border:1px solid var(--line);border-radius:var(--r);
+padding:16px 18px;box-shadow:var(--shadow)}
+#status{font-size:15.5px;font-weight:600;margin:10px 0;height:calc(1.55em*3);overflow:hidden;overflow-wrap:anywhere}
 #lastSearch,#anaProgress{height:calc(1.6em*2);overflow:hidden;overflow-wrap:anywhere;margin:4px 0}
-#rtInfo{min-height:calc(1.6em*2);overflow-wrap:anywhere;margin:4px 0;font-size:14px;color:#3d2f1d}
-#rtToggle[aria-pressed="true"]{background:#5c4a2e;color:#fff8ea;border-color:#5c4a2e;font-weight:600}
-/* 5.9: all real-time analysis controls grouped in one compact block */
-.rtControls{display:flex;flex-wrap:wrap;gap:8px;align-items:center;border:1px solid #d8c9a3;border-radius:10px;background:#fbf7ec;padding:8px 10px}
-.rtControls .rtTitle{font-size:14px;font-weight:700;color:#3d2f1d}
+#rtInfo{min-height:calc(1.6em*2);overflow-wrap:anywhere;margin:10px 0 4px;font-size:13.5px;color:var(--ink);
+background:var(--surface2);border:1px solid var(--line);border-radius:var(--r-sm);padding:8px 11px}
+#rtInfo:empty{display:none}
+#rtToggle[aria-pressed="true"]{background:var(--accent);color:#fff8ea;border-color:var(--accent);font-weight:600}
+/* realtime controls: one segmented toolbar block */
+.rtControls{display:inline-flex;flex-wrap:wrap;gap:8px;align-items:center;border:1px solid var(--line);
+border-radius:12px;background:var(--surface2);padding:7px 10px}
+.rtControls .rtTitle{font-size:13px;font-weight:700;color:var(--ink)}
+.rtControls button,.rtControls select{min-height:38px;font-size:14px}
 #interrupt{visibility:hidden}
-/* 9.1: kifu as black/white paired rows in a fixed-height scroll area,
-   with a fullscreen overlay on demand. Grade shown as a symbol. */
-.kifuTools{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin:8px 0 6px}
-.kifuTools button{min-height:38px;padding:6px 11px;font-size:14px}
-.kifuTools button[aria-pressed="true"]{background:#5c4a2e;color:#fff8ea;border-color:#5c4a2e;font-weight:600}
-.kifuLegend{font-size:12.5px;color:#6b5d4b}
+.kifuTools{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin:10px 0 6px}
+.kifuTools button{min-height:38px;padding:6px 12px;font-size:13.5px;border-radius:999px}
+.kifuTools button[aria-pressed="true"]{background:var(--accent);color:#fff8ea;border-color:var(--accent);font-weight:600}
+.kifuLegend{font-size:12px;color:var(--muted)}
 .kifuHead,.kifuRow{display:grid;grid-template-columns:2.6em minmax(0,1fr) minmax(0,1fr);gap:6px;align-items:center}
-.kifuHead{font-size:12.5px;color:#6b5d4b;padding:0 2px 3px}
+.kifuHead{font-size:12px;font-weight:600;color:var(--muted);padding:0 2px 3px}
 .kifuHead span:nth-child(2),.kifuHead span:nth-child(3){text-align:center}
-#anaList{height:320px;overflow-y:auto;border:1px solid #ddd0b4;border-radius:10px;background:#fffef9;padding:6px;margin:0 0 12px}
+#anaList{height:320px;overflow-y:auto;border:1px solid var(--line);border-radius:12px;background:#fff;padding:6px;margin:0 0 12px}
 .kifuRow{margin-bottom:4px}
-.kifuNum{font-size:13px;color:#6b5d4b;text-align:right;padding-right:2px;font-variant-numeric:tabular-nums}
-#anaList button.moveBtn{margin:0;font-size:15px;min-height:40px;padding:6px 8px;border-radius:7px;background:#fff;text-align:center;font-variant-numeric:tabular-nums;letter-spacing:.03em}
-#anaList button.moveBtn .sym{font-size:13px;margin-left:5px}
-#anaList button.opening{color:#9a8b74;background:#faf6ec;border-color:#e3d8bf}
+.kifuNum{font-size:12.5px;color:var(--muted);text-align:right;padding-right:2px;font-variant-numeric:tabular-nums}
+#anaList button.moveBtn{margin:0;font-size:14.5px;min-height:40px;padding:6px 8px;border-radius:8px;
+background:#fff;text-align:center;font-variant-numeric:tabular-nums;letter-spacing:.03em;border-color:#e8dfcd}
+#anaList button.moveBtn:hover{background:var(--surface2)}
+#anaList button.moveBtn .sym{font-size:12.5px;margin-left:5px}
+#anaList button.opening{color:#9a8b74;background:#faf6ec;border-color:#ece2cc}
 #anaList button.g-best{border-color:#9db98a;background:#f2f7ec}
 #anaList button.g-good{border-color:#b5c4a0}
 #anaList button.g-dubious{border-color:#d9b96a;background:#fdf6e0}
@@ -50,42 +84,51 @@ button:disabled{opacity:.45;cursor:default}
 #anaList button.g-bad .sym{color:#b05e1e;font-weight:700}
 #anaList button.g-blunder{border-color:#c96a5e;background:#fbeae7;font-weight:600}
 #anaList button.g-blunder .sym{color:#b03a2e;font-weight:700}
-#anaList button.selected{background:#e8d9a8;border-color:#8a6b3f;box-shadow:inset 0 0 0 2px #8a6b3f;font-weight:700}
-.kifuEmpty{font-size:14px;color:#6b5d4b;padding:10px 6px}
+#anaList button.selected{background:#ead9a8;border-color:#8a6b3f;box-shadow:inset 0 0 0 1.5px #8a6b3f;font-weight:700}
+.kifuEmpty{font-size:13.5px;color:var(--muted);padding:10px 6px}
 #kifuClose{display:none}
-#kifuPanel.fullscreen{position:fixed;inset:0;z-index:60;background:#f7f2e4;padding:16px;display:flex;flex-direction:column}
+#kifuPanel.fullscreen{position:fixed;inset:0;z-index:60;background:var(--bg);padding:16px;display:flex;flex-direction:column}
 #kifuPanel.fullscreen #anaList{flex:1;height:auto;margin-bottom:0}
 #kifuPanel.fullscreen #kifuClose{display:inline-block}
 #kifuPanel.fullscreen .kifuTools button{min-height:46px;font-size:15px}
-#kifuPanel.fullscreen #anaList button.moveBtn{min-height:46px;font-size:17px}
+#kifuPanel.fullscreen #anaList button.moveBtn{min-height:46px;font-size:16.5px}
 @media (min-width:900px){#kifuPanel.fullscreen #anaList{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);align-content:start;column-gap:28px}}
-#anaDetail{background:#fbf7ec;border:1px solid #ddd0b4;border-radius:10px;padding:12px 14px;font-size:14.5px;line-height:1.75;white-space:pre-wrap;min-height:3em}
+#anaDetail{background:var(--surface2);border:1px solid var(--line);border-radius:12px;padding:13px 15px;
+font-size:14.5px;line-height:1.75;white-space:pre-wrap;min-height:3em}
 #anaDetail button{margin:10px 8px 2px 0}
 .learnBox:empty{display:none}
-.learnBox{background:#fbf7ec;border:1px solid #ddd0b4;border-radius:10px;padding:12px 14px;font-size:14.5px;line-height:1.75;white-space:pre-wrap;margin:8px 0}
+.learnBox{background:var(--surface2);border:1px solid var(--line);border-radius:12px;padding:13px 15px;
+font-size:14.5px;line-height:1.75;white-space:pre-wrap;margin:8px 0}
 .savedRow{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin:6px 0;font-size:14px}
-.savedRow button{min-height:38px;padding:6px 10px;font-size:14px}
-#learnMemo{font-size:15px;min-height:42px;padding:8px;border-radius:8px;border:1px solid #b8a888;background:#fffdf7;flex:1;min-width:140px}
-#replayInfo{font-size:14px;color:#55483a}
-textarea{width:100%;height:90px;font-size:13px;border:1px solid #b8a888;border-radius:8px;padding:8px;background:#fffdf7}
-.note{font-size:12.5px;color:#6b5d4b;line-height:1.6}
-@media (max-width:900px){.layout{grid-template-columns:minmax(0,1fr);gap:12px}
-.boardCol{top:8px}
-.sideCol{padding:12px}
-select,button{min-height:46px}
+.savedRow button{min-height:38px;padding:6px 11px;font-size:13.5px}
+#learnMemo{flex:1;min-width:140px}
+#replayInfo{font-size:13.5px;color:var(--muted)}
+textarea{width:100%;height:92px;font:inherit;font-size:13px;border:1px solid var(--line2);
+border-radius:12px;padding:10px 12px;background:#fff;color:var(--ink);resize:vertical}
+.note{font-size:12.5px;color:var(--muted);line-height:1.65}
+.footerCard{background:var(--surface);border:1px solid var(--line);border-radius:var(--r);
+box-shadow:var(--shadow);padding:14px;margin-top:16px}
+.footerCard .controls{margin-bottom:10px}
+@media (max-width:900px){body{padding:12px 10px 28px}
+.layout{grid-template-columns:minmax(0,1fr);gap:12px}
+.boardCol{top:8px;padding:10px}
+.sideCol{padding:13px}
+select,button,input[type=number],input[type=text]{min-height:46px}
+.rtControls button,.rtControls select{min-height:44px}
 #anaList{height:300px}
 #anaList button.moveBtn{min-height:44px}}
-</style></head><body>
-<h1>五目並べ・連珠 対局</h1>
-<div class="controls">
+@media (prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}
+</style></head><body><div class="wrap">
+<header class="top"><h1>五目並べ・連珠 対局</h1><span class="sub">Rapfiで対局・分析・学習</span></header>
+<div class="toolbar"><div class="controls">
 <label>ルール <select id="rule"><option value="freestyle">禁手なし</option><option value="renju">連珠</option></select></label>
 <label>開局 <select id="opening"><option value="free">自由開局</option><option value="swap2">swap2（連珠）</option><option value="taraguchi">公式開局（五珠交代打ち・連珠）</option></select></label>
 <label>対戦 <select id="mode"><option value="ai">AI対戦</option><option value="hh">人間同士</option><option value="aivai">コンピュータ同士</option></select></label>
 <label>手番 <select id="side"><option value="black">先手（黒／swap2では3手置く側／公式開局では仮先）</option><option value="white">後手（白／swap2では選ぶ側／公式開局では仮後）</option></select></label>
-<label>対局の探索局面数 <input id="playBudget" type="number" value="2000000" min="1000" step="10000" style="font-size:15px;min-height:42px;width:130px;padding:8px;border-radius:8px;border:1px solid #b8a888;background:#fffdf7"></label>
-<label>開局の探索局面数 <input id="openingBudget" type="number" value="2000000" min="1000" step="10000" style="font-size:15px;min-height:42px;width:130px;padding:8px;border-radius:8px;border:1px solid #b8a888;background:#fffdf7"></label>
-<label>黒の探索局面数（コンピュータ同士） <input id="blackBudget" type="number" value="2000000" min="1000" step="10000" style="font-size:15px;min-height:42px;width:130px;padding:8px;border-radius:8px;border:1px solid #b8a888;background:#fffdf7"></label>
-<label>白の探索局面数（コンピュータ同士） <input id="whiteBudget" type="number" value="2000000" min="1000" step="10000" style="font-size:15px;min-height:42px;width:130px;padding:8px;border-radius:8px;border:1px solid #b8a888;background:#fffdf7"></label>
+<label>対局の探索局面数 <input id="playBudget" type="number" value="2000000" min="1000" step="10000"></label>
+<label>開局の探索局面数 <input id="openingBudget" type="number" value="2000000" min="1000" step="10000"></label>
+<label>黒の探索局面数（コンピュータ同士） <input id="blackBudget" type="number" value="2000000" min="1000" step="10000"></label>
+<label>白の探索局面数（コンピュータ同士） <input id="whiteBudget" type="number" value="2000000" min="1000" step="10000"></label>
 <button id="new">新規対局</button>
 <div class="rtControls" role="group" aria-label="リアルタイム分析">
 <span class="rtTitle">リアルタイム分析</span>
@@ -101,7 +144,7 @@ select,button{min-height:46px}
 <option value="max" selected>max</option></select></label>
 <button id="rtPause" disabled>分析を一時停止</button>
 </div>
-</div>
+</div></div>
 <div class="layout"><div class="boardCol">
 <canvas id="board"></canvas>
 <div class="controls"><button id="viewLatest">最新局面</button></div>
@@ -183,13 +226,13 @@ select,button{min-height:46px}
 <div id="learnWeak" class="learnBox"></div>
 <p class="note">評価値は手番側から見た値で、プラスが手番側に有利。+M○は○手以内に必ず勝てる、-M○は○手以内に必ず負ける。他の候補の評価は探索の深さが候補ごとに異なるため目安。「この手のみ」では他の候補を再探索して比べ直す。分析結果はこのブラウザに保存され、再読み込み後も復元される。それ以外は評価関数による推定で、勝率ではない。敗着は、その手を指す前は相手の勝ちが読み切れておらず、指したことで相手の勝ちが読み切れるようになった手だけを指す。評価が大きく下がっても、相手の勝ちが読み切れていなければ悪手になる。</p>
 </div></div>
-<div class="controls" style="margin-top:8px">
+<div class="footerCard"><div class="controls">
 <button id="export">棋譜を書き出す</button>
 <button id="exportPlain">座標だけ書き出す</button>
 <button id="import">棋譜を読み込む</button>
 </div>
 <textarea id="kifuText" placeholder="書き出した棋譜がここに表示される。読み込む場合はここに貼り付ける。h8 i9 j8 のような座標の並び、renju.net形式（h8i9j8）、番号・黒白付き、SGF、数値座標も読み込める。"></textarea>
-<p class="note">通常対局のAIの探索局面数は上の「対局の探索局面数」で対局の途中でも自由に変えられる（初期値200万。考え中に変えた場合は次のAIの手から使う。中断も可能）。公式開局（五珠交代打ち）のAIの探索局面数は「開局の探索局面数」で自由に変えられる（初期値200万。候補10か所の評価と選択では、合計が設定値ほどになるよう分けて使う）。公式開局の手は分析の対象外。対局後の解析局面数は自由に変えられ（初期値50万）、「この手のみ」と「最初から」の両方に使う。コンピュータ同士では黒と白の探索局面数を別々に変えられ（初期値はどちらも200万。対局の途中でも変えられ、その色の次の手から使う）、一時停止・再開・1手進める・止めるができる。再読み込み後は止まった状態で戻る。リアルタイム分析は人間同士の対局で使う。入れると手が進むたびに現在の局面を自動で分析し、評価と読み筋を盤の近くに出し、読み筋の手を番号付きの半透明の石で盤に出す。表示は「表示off」「次の一手」「max（読み筋全部）」から選べる。詰みを読み切った場合は読み筋を最後（五連の完成）まで調べ直して出す。半透明の石の場所も押して置ける。探索局面数は10万・50万・200万・制限なしから選べ、制限なしでは手が進むか一時停止するか切るまで調べ続ける。「分析を一時停止」で読み筋を出したまま止め、「分析を再開」で同じ局面の分析を続ける。AIはブラウザ内で計算し、盤面をサーバーへ送らない。エンジン：Rapfi（GPL-3.0-or-later）、評価ネットワーク：CC0。詳細はリポジトリのREADMEを見る。</p>
+<p class="note">通常対局のAIの探索局面数は上の「対局の探索局面数」で対局の途中でも自由に変えられる（初期値200万。考え中に変えた場合は次のAIの手から使う。中断も可能）。公式開局（五珠交代打ち）のAIの探索局面数は「開局の探索局面数」で自由に変えられる（初期値200万。候補10か所の評価と選択では、合計が設定値ほどになるよう分けて使う）。公式開局の手は分析の対象外。対局後の解析局面数は自由に変えられ（初期値50万）、「この手のみ」と「最初から」の両方に使う。コンピュータ同士では黒と白の探索局面数を別々に変えられ（初期値はどちらも200万。対局の途中でも変えられ、その色の次の手から使う）、一時停止・再開・1手進める・止めるができる。再読み込み後は止まった状態で戻る。リアルタイム分析は人間同士の対局で使う。入れると手が進むたびに現在の局面を自動で分析し、評価と読み筋を盤の近くに出し、読み筋の手を番号付きの半透明の石で盤に出す。表示は「表示off」「次の一手」「max（読み筋全部）」から選べる。詰みを読み切った場合は読み筋を最後（五連の完成）まで調べ直して出す。半透明の石の場所も押して置ける。探索局面数は10万・50万・200万・制限なしから選べ、制限なしでは手が進むか一時停止するか切るまで調べ続ける。「分析を一時停止」で読み筋を出したまま止め、「分析を再開」で同じ局面の分析を続ける。AIはブラウザ内で計算し、盤面をサーバーへ送らない。エンジン：Rapfi（GPL-3.0-or-later）、評価ネットワーク：CC0。詳細はリポジトリのREADMEを見る。</p></div></div>
 <script src="rules.js?v=2"></script>
 <script src="game.js?v=5"></script>
 <script src="analysis.js?v=11"></script>
@@ -197,5 +240,5 @@ select,button{min-height:46px}
 <script src="boardview.js?v=3"></script>
 <script src="learning.js?v=2"></script>
 <script src="realtime.js?v=3"></script>
-<script src="app.js?v=28"></script>
+<script src="app.js?v=29"></script>
 </body></html>
