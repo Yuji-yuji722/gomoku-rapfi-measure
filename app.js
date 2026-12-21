@@ -574,10 +574,16 @@ function cancelRealtimeSearch(){
 // Mate PV extension: engine PV is truncated, so a proven mate was shown
 // only part-way. Re-search the continuation move by move (100k each, mate
 // positions stop early) until five is completed, updating the overlay.
-// Extension search: candidates must keep the proven mate within the
-// remaining plies; escalate budget once before giving up honestly.
-async function extensionCandidates(moves,remaining,winnerMover,kind,onPending){
-  for(const budget of [100000,1000000]){
+// Extension search: candidates must keep the proven mate (within the
+// remaining plies, or the slack Analysis allows past the upper bound).
+// Escalate the budget step by step before giving up: a small search
+// often cannot prove the mate at all, and giving up there left the PV
+// at 11 moves under +M21. In unlimited mode keep escalating further;
+// pause / move / toggle still stop it via interruption.
+async function extensionCandidates(moves,remaining,winnerMover,kind,onPending,unlimited){
+  const budgets=unlimited?[100000,1000000,5000000,20000000,50000000]
+                         :[100000,1000000,5000000];
+  for(const budget of budgets){
     const promise=engineAnalyzeMoves(moves,budget,kind);
     if(onPending) onPending();
     const r=await promise;
@@ -617,7 +623,8 @@ async function extendRealtimePv(){
         const winnerMover=(rt.eval.kind==='mate')===(cur.length%2===0);
         const r=await extensionCandidates(moves,rt.eval.plies-cur.length,
           winnerMover,'realtime',()=>{
-            if(pending){ pending.rtKey=key; pending.rtPvIdx=1; pending.rtExtend=true; } });
+            if(pending){ pending.rtKey=key; pending.rtPvIdx=1; pending.rtExtend=true; } },
+          Realtime.isUnlimited(rt.budgetValue));
         if(!r||!rt||rt.key!==key) return null;
         return r;
       }});

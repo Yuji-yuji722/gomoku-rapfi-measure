@@ -218,14 +218,23 @@
         typeof e[0]==='string'&&e[1]&&e[1].search));
     }catch(e){ return new Map(); }
   }
-  // Choose an extension move that keeps the proven mate: the winner must
-  // keep a mate within the remaining plies, the loser may delay but not
-  // beyond them. Candidates are MultiPV entries, eval from mover side.
-  // Returns null when no candidate keeps the mate (extension must stop
-  // honestly instead of wandering past the mate length).
+  // Choose an extension move that keeps the proven mate. Candidates are
+  // MultiPV entries, eval from mover side. The mate number is only an
+  // upper bound, and the shown PV prefix need not be the fastest line:
+  // at some step every candidate's proven bound can exceed the plies
+  // left under the original number (screenshot 2026-12-21: +M21, PV
+  // stopped at 11 with 「続きを調べ切れなかった」). Rejecting those gave
+  // up although a mate line exists. Prefer candidates within the
+  // remaining plies; otherwise accept a mate candidate within a slack
+  // beyond them (the displayed mate number is then corrected to the
+  // shown line's length). A candidate far beyond (e.g. M99 with 2
+  // plies left) is still rejected so the line does not wander.
+  const EXTENSION_SLACK=30;
   function chooseExtensionCandidate(candidates,remaining,winnerMover){
-    const ok=(candidates||[]).filter(c=>c&&c.move&&c.eval&&
-      c.eval.kind===(winnerMover?'mate':'mated')&&c.eval.plies<=remaining);
+    const mate=(candidates||[]).filter(c=>c&&c.move&&c.eval&&
+      c.eval.kind===(winnerMover?'mate':'mated'));
+    let ok=mate.filter(c=>c.eval.plies<=remaining);
+    if(!ok.length) ok=mate.filter(c=>c.eval.plies<=remaining+EXTENSION_SLACK);
     if(!ok.length) return null;
     ok.sort((a,b)=>winnerMover?a.eval.plies-b.eval.plies
                                :b.eval.plies-a.eval.plies);
@@ -241,7 +250,10 @@
   // searchBest(pv) returns a move, or {candidates} to enforce the mate.
   async function extendPv(o){
     let pv=trimToWin(o.pv||[],o.isWin);
-    const max=o.matePlies||o.maxPlies||80;
+    // Mate plies is an upper bound for some line, not necessarily for
+    // the shown prefix, so allow the extension to run past it (bounded
+    // by the same slack chooseExtensionCandidate accepts).
+    const max=o.maxPlies||(o.matePlies?o.matePlies+EXTENSION_SLACK:80);
     while(pv.length<max&&!o.isWin(pv)){
       const r=await o.searchBest(pv.slice());
       if(!r) break;
