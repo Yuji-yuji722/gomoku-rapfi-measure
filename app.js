@@ -72,9 +72,14 @@ async function loadReuseStore(){
     try{ worker.postMessage({type:'loadTT',bytes:ttBytes}); }catch(e){} }
 }
 function scheduleTTDump(){
-  if(Date.now()-lastTTDump<20000||ttDumpTimer) return;
+  // A dump blocks the worker for ~1.3s (measured); a search posted
+  // behind it waits that long. Dump at most once a minute, only
+  // while nothing is searching, so it never sits in front of the
+  // next position's first result. Page-hide still dumps at once.
+  if(Date.now()-lastTTDump<60000||ttDumpTimer) return;
   ttDumpTimer=setTimeout(()=>{ ttDumpTimer=null;
-    if(pending){ scheduleTTDump(); return; }
+    if(pending){ ttDumpTimer=setTimeout(()=>{ttDumpTimer=null;
+      scheduleTTDump();},5000); return; }
     lastTTDump=Date.now();
     try{ worker.postMessage({type:'dumpTT'}); }catch(e){}
     persistPosCache();
@@ -932,14 +937,17 @@ function startRealtimeSearch(){
     }
   }
   if(!workerReady){ syncRealtimeUI(); return; } // ready handler retries
-  // Unlimited runs in doubling slices; finite mate refinement runs
-  // in chunks of the remaining budget. Either way the same live
-  // worker (transposition table intact) is reused, and each chunk
-  // starts one depth deeper so it searches for a shorter mate
-  // instead of re-proving the known one (Rapfi stops a search a few
-  // iterations after the first mate it finds).
-  const nodes=unlimited?(rt.sliceNodes||500000):
-    Math.max(0,budget-(rt.spentNodes||0));
+  // Time-bounded slices (2026-12-21 latency): the worker search is
+  // synchronous, so a move queues behind the running slice. The old
+  // doubling slices (500k -> 64M) left seconds of blank 分析中 after
+  // a move. Now the first slice is small and each slice is sized
+  // from the measured node rate to ~0.4s, finite budgets included,
+  // so queue delay is at most one short slice and the first result
+  // lands fast. Same live worker/TT; mate-refinement chunks start
+  // one depth deeper instead of re-proving the known mate.
+  const slice=rt.sliceNodes||Realtime.FIRST_SLICE_NODES;
+  const nodes=unlimited?slice:
+    Math.min(slice,Math.max(0,budget-(rt.spentNodes||0)));
   if(nodes<=0){ rt.done=true; rt.mateRefining=false; syncRealtimeUI();
     extendRealtimePv(); return; }
   const startDepth=rt.mateRefining?
@@ -963,10 +971,15 @@ function startRealtimeSearch(){
     const newMate=newEv&&(newEv.kind==='mate'||newEv.kind==='mated');
     // Keep the tightest mate record: a later chunk that finds only a
     // longer (or no) mate must not make the display regress.
+    if(newMate) rt.mateConfirmed=true;
     const adopt=!oldMate||(newMate&&newEv.plies<oldEv.plies)||
       (newMate&&newEv.plies===oldEv.plies&&
         pvEndsInWin(rt.movesLen,search.bestPv||[])&&
-        !pvEndsInWin(rt.movesLen,rt.pv));
+        !pvEndsInWin(rt.movesLen,rt.pv))||
+      // A seeded mate (previous line / record) that a full search
+      // cannot confirm is dropped, never shown forever.
+      (!newMate&&oldMate&&!rt.mateConfirmed&&
+        rt.spentNodes>=(unlimited?2000000:budget));
     if(adopt){ rt.pv=search.bestPv||[]; rt.eval=newEv;
       rt.candidates=search.candidates||[]; rt.extendedSig=null; }
     if(search.depth!=null) rt.depth=Math.max(rt.depth||0,search.depth);
@@ -987,19 +1000,25 @@ function startRealtimeSearch(){
     // truncated PV. Previously only truncation triggered this,
     // so refinement shortened -M36 to -M30 over the 36-move line
     // and render combined them (screenshot).
+    rt.sliceNodes=Realtime.nextSliceNodes(nodes,
+      search.totalNodes||nodes,r.wallMs);
     const incomplete=rtNeedsMateLine();
     const refine=rtShouldRefine(unlimited,budget);
-    rt.mateRefining=refine||(unlimited&&!incomplete&&!oldMate&&!newMate);
+    rt.mateRefining=refine;
+    // Finite budget: keep slicing until spent. If the engine used
+    // far fewer nodes than the slice (finished early), stop.
+    const moreFinite=!unlimited&&!refine&&rt.spentNodes<budget&&
+      (search.totalNodes||0)>=nodes*0.5;
     draw(); syncRealtimeUI();
     if(incomplete){
       // Show the whole line first, then keep hunting for a faster mate.
       rt.done=false; rt.pendingRefine=refine;
       extendRealtimePv();
-      if(!rt.extending&&refine&&!rtPaused) startRealtimeSearch();
+      if(!rt.extending&&(refine||moreFinite||unlimited)&&!rtPaused)
+        startRealtimeSearch();
       else if(!rt.extending&&!refine){ rt.done=true; syncRealtimeUI(); }
-    } else if(refine||unlimited){
+    } else if(refine||unlimited||moreFinite){
       rt.done=false;
-      if(unlimited) rt.sliceNodes=Math.min(nodes*2,64000000);
       startRealtimeSearch();
     } else { rt.done=true; rt.mateRefining=false; syncRealtimeUI(); }
   });
@@ -1027,16 +1046,43 @@ function maybeRealtime(){
   const carried=Analysis.carryMateBound(rtCarry,state.moves);
   const carriedWinnerBlack=carried!=null?rtCarry.winnerBlack:null;
   if(carried==null) rtCarry=null;
+  const prevRt=rt;
   rt={key,pv:[],eval:null,depth:null,nodes:null,done:false,started:false,
     budgetValue:rtBudgetValue(),movesLen:state.moves.length,extending:false,extendNote:'',extendedSig:null,
     carriedBound:carried,carriedWinnerBlack,spentNodes:0,mateRefining:false,
-    pendingRefine:false,refineDepth:0,seededCache:false,candidates:[]};
-  draw(); // clear the old overlay at once; stale results never show
+    pendingRefine:false,refineDepth:0,seededCache:false,candidates:[],
+    sliceNodes:prevRt&&prevRt.sliceNodes?prevRt.sliceNodes:
+      Realtime.FIRST_SLICE_NODES};
+  // Immediate display (2026-12-21): never a blank 分析中 for seconds.
+  // Seed from the previous line if the played move follows it, else
+  // from position records (any budget, incl. 制限なし). The search
+  // then refines this instead of starting from nothing on screen.
+  const played=state.moves[state.moves.length-1];
+  const seed=(prevRt&&prevRt.movesLen===state.moves.length-1)?
+    Realtime.seedFromPrevious(prevRt,played):null;
+  if(seed&&(seed.pv.length||seed.eval)){
+    rt.pv=seed.pv; rt.eval=seed.eval; rt.depth=seed.depth;
+    rt.seededFromLine=true;
+  } else {
+    const cached=cachedSearchResult(state.moves,0);
+    const entry=cached?{search:cached.search}:
+      (typeof anaCache!=='undefined'?
+        anaCache.get(anaKey(rt.movesLen,
+          Realtime.isUnlimited(rt.budgetValue)?0:
+            Realtime.budgetNodes(rt.budgetValue))):null);
+    if(entry&&entry.search&&entry.search.bestEval){
+      rt.pv=entry.search.bestPv||[]; rt.eval=entry.search.bestEval;
+      rt.candidates=entry.search.candidates||[];
+      rt.depth=entry.search.depth; rt.seededFromCache=true;
+    }
+  }
+  draw(); syncRealtimeUI();
   if(!rtPaused) startRealtimeSearch();
   syncRealtimeUI();
 }
 function onRealtimeProgress(line){
   if(!rt||!pending||pending.rtKey!==rt.key) return;
+  const hadEval=!!rt.eval, hadPv=!!(rt.pv&&rt.pv.length);
   // Extension searches report the continuation position, not this one:
   // their BESTLINE/EVAL would replace the displayed line (e.g. -M22 with
   // only the continuation's 11 stones) and must be ignored. Only the
@@ -1082,7 +1128,12 @@ function onRealtimeProgress(line){
   m=/^INFO TOTALNODES (\d+)/.exec(line);
   if(m) rt.nodes=(rt.mateRefining?(rt.spentNodes||0):0)+(+m[1]);
   if(rt.pv&&rt.pv.length) noteRtCarry();
-  draw(); syncRealtimeUI();
+  // First progress paints at once; later lines at most every 100ms
+  // (canvas redraw per INFO line only adds jank).
+  const nowMs=Date.now();
+  if(!hadEval&&rt.eval||!hadPv&&rt.pv&&rt.pv.length||
+     !rt._uiAt||nowMs-rt._uiAt>=100){ rt._uiAt=nowMs;
+    draw(); syncRealtimeUI(); }
   // A proven mate with a truncated PV (e.g. -M22 but only 11 stones)
   // must not stay on screen while the search runs on: stop the search
   // and extend the line to the five completion instead. This applies

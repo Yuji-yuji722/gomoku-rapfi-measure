@@ -90,11 +90,57 @@
     return !!(o && o.on && o.mode === 'hh' && o.phase === 'play' &&
       !o.quiz && !o.replay && o.viewUpTo == null);
   }
+  // Latency (2026-12-21): the worker search is synchronous and cannot
+  // be interrupted by message, so a move queues behind the running
+  // slice. Slices must therefore be time-bounded, not doubling to
+  // tens of millions of nodes: first slice small (fast first result),
+  // then sized from the measured node rate to about TARGET_MS each,
+  // so queue delay after a move is at most one short slice.
+  const FIRST_SLICE_NODES = 20000;
+  const SLICE_TARGET_MS = 400;
+  const SLICE_MIN_NODES = 10000;
+  const SLICE_MAX_NODES = 4000000;
+  function nextSliceNodes(prevSlice, nodesDone, wallMs) {
+    if (!nodesDone || !wallMs || wallMs <= 0)
+      return Math.min(SLICE_MAX_NODES, (prevSlice || FIRST_SLICE_NODES) * 2);
+    const rate = nodesDone / wallMs; // nodes per ms on this device
+    const sized = Math.round(rate * SLICE_TARGET_MS);
+    return Math.max(SLICE_MIN_NODES, Math.min(SLICE_MAX_NODES, sized));
+  }
+  // Immediate display after a move: if the played move follows the
+  // previous PV (or a known candidate), the rest of that line is
+  // already known -- show it at once instead of a blank 分析中.
+  // Eval flips side and a mate bound drops by the ply just played.
+  function stepEval(ev) {
+    if (!ev) return null;
+    if (ev.kind === 'mate')
+      return { kind: 'mated', plies: Math.max(0, ev.plies - 1),
+        text: '-M' + Math.max(0, ev.plies - 1) };
+    if (ev.kind === 'mated')
+      return { kind: 'mate', plies: Math.max(0, ev.plies - 1),
+        text: '+M' + Math.max(0, ev.plies - 1) };
+    return { kind: 'eval', value: -ev.value, text: String(-ev.value) };
+  }
+  function seedFromPrevious(prev, played) {
+    if (!prev || !played) return null;
+    if (prev.pv && prev.pv.length &&
+        prev.pv[0].x === played.x && prev.pv[0].y === played.y)
+      return { pv: prev.pv.slice(1), eval: stepEval(prev.eval),
+        depth: prev.depth != null ? prev.depth : null };
+    for (const c of prev.candidates || []) {
+      if (c.move && c.move.x === played.x && c.move.y === played.y &&
+          c.pv && c.pv.length)
+        return { pv: c.pv.slice(1), eval: stepEval(c.eval),
+          depth: prev.depth != null ? prev.depth : null };
+    }
+    return null;
+  }
   const api = { PV_CAP, DISPLAY_MODES, normalizeDisplayMode, displayCap,
     visiblePv, matePvIncomplete, isPrefix,
     UNLIMITED_NODES, budgetNodes, isUnlimited,
     positionKey, overlayStones, shouldRun, mateLowerBound, isMinimalMate,
-    shouldRefineMate };
+    shouldRefineMate, FIRST_SLICE_NODES, SLICE_TARGET_MS,
+    nextSliceNodes, stepEval, seedFromPrevious };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.Realtime = api;
 })(typeof window !== 'undefined' ? window : this);
