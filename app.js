@@ -44,6 +44,13 @@ let thinkInfo=null, lastSearch=null; // {depth,eval,nodes,pv} / last AI search s
 // page hide. Limits: TT is 32MB finite, old entries are replaced;
 // a dump reflects the last completed dump, not the final instant.
 let ttBytes=null, ttRestored=false, lastTTDump=0, ttDumpTimer=null;
+let ttDirty=false; // searches since last TT dump; no dump when unchanged
+// Battery (2026-12-21 measured): a hidden tab kept realtime search
+// running at full rate (28 slices/12s, ~9,300 progress messages).
+// Nothing may start new engine work while the page is hidden; the
+// running slice (time-bounded) finishes, then the worker idles.
+// Work resumes on return. Search budgets/strength are unchanged.
+function pageHidden(){ return typeof document!=='undefined'&&!!document.hidden; }
 let reuseLoaded=false, ttLoadSent=false;
 let idb=null;
 function idbOpen(){ return new Promise(res=>{
@@ -73,6 +80,7 @@ async function loadReuseStore(){
     try{ worker.postMessage({type:'loadTT',bytes:ttBytes}); }catch(e){} }
 }
 function scheduleTTDump(){
+  if(!ttDirty) return; // unchanged TT: dumping again is pure waste
   // A dump blocks the worker for ~1.3s (measured); a search posted
   // behind it waits that long. Dump at most once a minute, only
   // while nothing is searching, so it never sits in front of the
@@ -81,21 +89,41 @@ function scheduleTTDump(){
   ttDumpTimer=setTimeout(()=>{ ttDumpTimer=null;
     if(pending){ ttDumpTimer=setTimeout(()=>{ttDumpTimer=null;
       scheduleTTDump();},5000); return; }
-    lastTTDump=Date.now();
+    lastTTDump=Date.now(); ttDirty=false;
     try{ worker.postMessage({type:'dumpTT'}); }catch(e){}
     persistPosCache();
   },1500);
 }
-let posPersistTimer=null;
-function persistPosCache(){
+let posPersistTimer=null, posCacheDirty=false;
+function persistPosCache(now){
+  posCacheDirty=true;
+  if(now){ if(posPersistTimer){clearTimeout(posPersistTimer);posPersistTimer=null;}
+    posCacheDirty=false;
+    idbPut('posCache',[...posCache.entries()].slice(-5000)); return; }
   if(posPersistTimer) return;
+  // Measured: during search this wrote the whole record set to
+  // IndexedDB about once a second. Records are also kept in memory;
+  // persisting at most every 15s (and on hide) loses nothing in use.
   posPersistTimer=setTimeout(()=>{ posPersistTimer=null;
-    idbPut('posCache',[...posCache.entries()].slice(-5000)); },1000);
+    if(posCacheDirty) persistPosCache(true); },15000);
 }
-if(typeof addEventListener!=='undefined')
-  addEventListener('pagehide',()=>{ lastTTDump=0; scheduleTTDump(); persistPosCache(); });
+if(typeof addEventListener!=='undefined'){
+  addEventListener('pagehide',()=>{ lastTTDump=0; scheduleTTDump(); persistPosCache(true); flushAnaCache(); });
+  if(typeof document!=='undefined'&&document.addEventListener)
+    document.addEventListener('visibilitychange',()=>{
+      if(pageHidden()){
+        // Stop starting new work; drop the realtime slice chain.
+        if(pending&&pending.kind==='realtime') cancelRealtimeSearch();
+        persistPosCache(true); flushAnaCache();
+        lastTTDump=0; scheduleTTDump();
+      } else {
+        if(typeof maybeRealtime==='function') maybeRealtime();
+        if(typeof maybeAI==='function') maybeAI();
+      }
+    });
+}
 function startWorker(){
-  workerReady=false; ttLoadSent=false; worker=new Worker('app-worker.js?v=3');
+  workerReady=false; ttLoadSent=false; worker=new Worker('app-worker.js?v=4');
   worker.onmessage=ev=>{ const d=ev.data;
     if(d.type==='ready'){ workerReady=true;
       // Restore all past computation (TT dump) before any search;
@@ -117,7 +145,7 @@ function startWorker(){
       m=/INFO EVAL (\S+)/.exec(d.line); if(m) thinkInfo.eval=m[1];
       m=/INFO TOTALNODES (\d+)/.exec(d.line); if(m) thinkInfo.nodes=+m[1];
     }
-    else if(d.type==='result'&&pending&&d.id===pending.id){ const p=pending; pending=null; stopThinkUI(); p.resolve(d); scheduleTTDump(); }
+    else if(d.type==='result'&&pending&&d.id===pending.id){ const p=pending; pending=null; stopThinkUI(); ttDirty=true; p.resolve(d); scheduleTTDump(); }
     else if(d.type==='error'){ statusMsg='エンジンエラー: '+d.message; render(); }
   };
   worker.onerror=e=>{ statusMsg='Workerエラー: '+e.message; render(); };
@@ -272,6 +300,7 @@ async function aiTaraguchi(){
 async function maybeAI(){
   if(state&&state.phase==='finished'&&(aivaiAuto||aivaiStep)){
     aivaiAuto=false; aivaiStep=false; render(); }
+  if(pageHidden()) return;
   if(!state||state.mode==='hh'||!workerReady||pending||analyzing) return;
   if(state.mode==='aivai'&&!aivaiAuto&&!aivaiStep) return;
   if(state.mode==='aivai'&&aivaiStep&&!aivaiAuto) aivaiStep=false; // one action only
@@ -379,7 +408,11 @@ function renderStatus(){ $('status').textContent=(statusMsg?statusMsg+'　':'')+
     '（一時停止中。「開始」か「1手進める」で進む）':''); }
 function draw(){
   const cv=$('board'), size=Math.min(window.innerWidth*0.96,560,window.innerWidth<900?window.innerHeight*0.58:560), dpr=window.devicePixelRatio||1;
-  cv.style.width=size+'px'; cv.style.height=size+'px'; cv.width=size*dpr; cv.height=size*dpr;
+  // Resizing a canvas reallocates its backing store; draw() runs up
+  // to 10x/s during analysis progress, so only resize on change.
+  if(cv._drawSize!==size||cv._drawDpr!==dpr){ cv._drawSize=size; cv._drawDpr=dpr;
+    cv.style.width=size+'px'; cv.style.height=size+'px';
+    cv.width=size*dpr; cv.height=size*dpr; }
   const ctx=cv.getContext('2d'); ctx.scale(dpr,dpr);
   const geo=BoardView.geometry(size), pad=geo.pad, step=geo.step;
   ctx.fillStyle='#dcb35c'; ctx.fillRect(0,0,size,size);
@@ -804,6 +837,7 @@ function rtMateSig(){
   return (ev?ev.plies:'')+'|'+(rt.pv||[]).map(m=>m.x+','+m.y).join(';');
 }
 async function extendRealtimePv(){
+  if(pageHidden()) return;
   if(!rt||rt.extending||rtPaused) return;
   const key=rt.key, base=rt.movesLen;
   const ev=effectiveRtEval();
@@ -910,6 +944,7 @@ function rtShouldRefine(unlimited,budget){
     depth:rt.depth,spent:rt.spentNodes||0,budget,unlimited});
 }
 function startRealtimeSearch(){
+  if(pageHidden()) return;
   if(!rt||rt.done||rtPaused||pending||analyzing||rt.extending) return;
   const unlimited=Realtime.isUnlimited(rt.budgetValue);
   const budget=unlimited?Infinity:Realtime.budgetNodes(rt.budgetValue);
@@ -1234,8 +1269,14 @@ try{ const lv=localStorage.getItem('gomoku-ana-level');
   if(lv==='advanced'||lv==='beginner') anaLevel=lv; }catch(e){}
 let anaCache=new Map(); // positionKey -> {search,wallMs,budget,researched?}
 const ANA_STORE_KEY='gomoku-analysis-v1';
-function saveAnaCache(){ try{ localStorage.setItem(ANA_STORE_KEY,
-  Analysis.serializeCache(anaCache)); }catch(e){} }
+let anaCacheDirty=false, anaSaveTimer=null;
+function flushAnaCache(){ if(!anaCacheDirty) return; anaCacheDirty=false;
+  if(anaSaveTimer){ clearTimeout(anaSaveTimer); anaSaveTimer=null; }
+  try{ localStorage.setItem(ANA_STORE_KEY,
+    Analysis.serializeCache(anaCache)); }catch(e){} }
+function saveAnaCache(){ anaCacheDirty=true;
+  if(anaSaveTimer) return;
+  anaSaveTimer=setTimeout(()=>{ anaSaveTimer=null; flushAnaCache(); },10000); }
 function loadAnaCache(){ try{ anaCache=Analysis.deserializeCache(
   localStorage.getItem(ANA_STORE_KEY)); }catch(e){ anaCache=new Map(); } }
 function clearAnaCache(){ anaCache=new Map();
@@ -1632,7 +1673,7 @@ async function runWholeAnalysis(){
   const startPos=state.opening==='taraguchi'?Math.min(6,state.moves.length):0;
   const total=state.moves.length+1-startPos; let done=0;
   for(let i=startPos;i<state.moves.length+1;i++){
-    if(anaStopFlag) break;
+    if(anaStopFlag||pageHidden()) break; // hidden: stop, resume button stays
     if(anaCache.has(anaKey(i,budget))){ done++; continue; }
     $('anaProgress').textContent='分析中：'+(done+1)+'局面目／全'+total+'局面（完了 '+done+'）';
     const entry=await analyzePosition(i,budget);

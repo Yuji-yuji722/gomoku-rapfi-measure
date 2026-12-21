@@ -1,6 +1,7 @@
 // Rapfi WASM worker for play and analysis. GPL-3.0-or-later.
 importScripts('rapfi-single-simd128.js');
 let mod=null, lines=[], curId=null, ttReady=false, queued=[];
+let lastProgressAt=0, pendingProgress={};
 // TT dump/load via FS_createDevice char device (FS.readFile not
 // exported by the glue; verified in Node: 500k search dump 2.2MB,
 // load restores). Searches queue until load decision arrives.
@@ -8,7 +9,16 @@ async function init(){
   const t0=performance.now();
   mod=await Rapfi({noExitRuntime:true, locateFile:p=>p,
     onReceiveStdout:s=>{lines.push(s);
-      if(/^INFO (PV|BESTLINE|DEPTH|EVAL|TOTALNODES) /.test(s)) postMessage({type:'progress',id:curId,line:s});},
+      // Battery (measured 2026-12-21): the engine emits ~800 INFO
+      // lines/s; posting each one woke the main thread ~800x/s.
+      // Progress display updates at most every 100ms anyway, so
+      // post at that rate, keeping the latest line of each kind.
+      if(/^INFO (PV|BESTLINE|DEPTH|EVAL|TOTALNODES) /.test(s)){
+        const now=performance.now();
+        if(now-lastProgressAt>=100){ lastProgressAt=now; pendingProgress={};
+          postMessage({type:'progress',id:curId,line:s}); }
+        else pendingProgress[s.split(' ')[1]]=s;
+      }},
     onReceiveStderr:s=>postMessage({type:'stderr',line:s}),
     print:()=>{}, printErr:s=>postMessage({type:'stderr',line:s})});
   postMessage({type:'ready',initMs:Math.round(performance.now()-t0)});
@@ -52,6 +62,9 @@ function runSearch(d){
     .concat(d.opp.map(p=>p[0]+','+p[1]+',2')).concat(['DONE']).join('\n');
   const t0=performance.now(); send(board);
   if(d.type==='analyze') send('YXNBEST 5');
+  for(const k in pendingProgress)
+    postMessage({type:'progress',id:d.id,line:pendingProgress[k]});
+  pendingProgress={};
   const move=lines.filter(l=>/^\d+,\d+$/.test(l)).pop()||'';
   const evalLine=lines.filter(l=>l.startsWith('INFO EVAL')).pop()||'';
   postMessage({type:'result',id:d.id,wallMs:Math.round(performance.now()-t0),move,evalLine,lines});
