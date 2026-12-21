@@ -18,6 +18,11 @@ onmessage=ev=>{
   const send=c=>mod.sendCommand(c);
   send('START 15'); send('INFO rule '+d.rule); send('INFO thread_num 1');
   send('INFO show_detail 2'); send('INFO max_node '+d.nodes);
+  // Reset depth limits every search (options persist in the engine);
+  // mate refinement raises start_depth so each chunk searches deeper
+  // instead of re-proving the same mate from scratch (TT is kept).
+  send('INFO max_depth '+(d.maxDepth||99));
+  send('INFO start_depth '+(d.startDepth||1));
   const boardCmd=d.type==='analyze'?'YXBOARD':'BOARD';
   const board=[boardCmd].concat(d.own.map(p=>p[0]+','+p[1]+',1'))
     .concat(d.opp.map(p=>p[0]+','+p[1]+',2')).concat(['DONE']).join('\n');

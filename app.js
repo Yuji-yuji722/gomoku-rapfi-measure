@@ -35,7 +35,7 @@ let statusMsg='';
 let thinkInfo=null, lastSearch=null; // {depth,eval,nodes,pv} / last AI search summary
 
 function startWorker(){
-  workerReady=false; worker=new Worker('app-worker.js');
+  workerReady=false; worker=new Worker('app-worker.js?v=2');
   worker.onmessage=ev=>{ const d=ev.data;
     if(d.type==='ready'){ workerReady=true; render(); maybeAI(); maybeRealtime(); }
     else if(d.type==='progress'&&pending&&d.id===pending.id&&pending.kind==='realtime'){
@@ -530,9 +530,11 @@ function cacheSearchResult(moves,search,budget){
   if(!search||!search.bestEval) return;
   const put=(mv,entry)=>{
     const k=posCacheKey(mv), old=posCache.get(k);
-    if(old&&(old.budget||0)>=(entry.budget||0)&&
-       !(entry.search.bestEval&&(entry.search.bestEval.kind==='mate'||entry.search.bestEval.kind==='mated')))
-      return;
+    const oe=old&&old.search.bestEval, ne=entry.search.bestEval;
+    const oMate=oe&&(oe.kind==='mate'||oe.kind==='mated');
+    const nMate=ne&&(ne.kind==='mate'||ne.kind==='mated');
+    if(oMate&&(!nMate||ne.plies>oe.plies)) return; // keep tightest mate
+    if(old&&(old.budget||0)>=(entry.budget||0)&&!nMate) return;
     posCache.set(k,entry);
   };
   put(moves,{search,budget:budget||0});
@@ -631,6 +633,7 @@ function syncRealtimeUI(){
     rt.pv.map(m=>Rules.coordName(m.x,m.y)).join(' '));
   if(rt.extendNote) parts.push(rt.extendNote);
   const stateLabel=rtPaused?'一時停止中':rt.extending?'読み筋の続きを調べている…':
+    rt.mateRefining?'詰み発見・もっと早い詰みを探している…':
     rt.done?'分析完了':'分析中…';
   info.textContent='リアルタイム分析（'+budgetLabel+'、'+stateLabel+'）：'+parts.join('、');
 }
@@ -706,7 +709,10 @@ async function extendRealtimePv(){
   // shown line is longer than the proven (possibly carried) bound:
   // the number must never exceed the bound, and the line should be
   // the fastest one we can find within it.
-  if(winNow&&rt.pv.length<=bound){ noteRtCarry(); return; }
+  if(winNow&&rt.pv.length<=bound){ noteRtCarry();
+    if(rt.pendingRefine&&!rtPaused){ rt.pendingRefine=false;
+      rt.mateRefining=true; rt.done=false; startRealtimeSearch(); }
+    return; }
   const sig=bound+'|'+rt.pv.map(m=>m.x+','+m.y).join(';');
   if(rt.extendedSig===sig) return;
   if(rt.extendFailedSig===sig&&Date.now()-(rt.extendFailedAt||0)<120000)
@@ -779,34 +785,66 @@ async function extendRealtimePv(){
   } finally {
     clearInterval(extTimer);
     if(rt&&rt.key===key){ rt.extending=false; draw(); syncRealtimeUI();
-      if(extTimedOut&&!rt.done&&!rtPaused) maybeRealtime(); }
+      if(rt.pendingRefine&&!rtPaused){ rt.pendingRefine=false;
+        rt.mateRefining=true; rt.done=false; startRealtimeSearch(); }
+      else if(extTimedOut&&!rt.done&&!rtPaused) maybeRealtime(); }
   }
 }
+function rtShouldRefine(unlimited,budget){
+  const ev=effectiveRtEval();
+  return Realtime.shouldRefineMate({evalObj:ev,
+    pvLength:rt.pv&&pvEndsInWin(rt.movesLen,rt.pv)?rt.pv.length:null,
+    depth:rt.depth,spent:rt.spentNodes||0,budget,unlimited});
+}
 function startRealtimeSearch(){
-  if(!rt||rt.done||rtPaused||pending||analyzing) return;
+  if(!rt||rt.done||rtPaused||pending||analyzing||rt.extending) return;
   const unlimited=Realtime.isUnlimited(rt.budgetValue);
-  // Unlimited runs in doubling slices on the same live worker:
-  // between slices a move/pause takes effect without terminating
-  // the engine, and each deeper slice reuses the transposition
-  // table the previous slices filled.
-  const nodes=unlimited?(rt.sliceNodes||500000):Realtime.budgetNodes(rt.budgetValue);
-  const cached=cachedSearchResult(state.moves,unlimited?Infinity:nodes);
-  if(cached&&!unlimited){
-    rt.pv=cached.search.bestPv||[]; rt.eval=cached.search.bestEval;
-    rt.depth=cached.search.depth; rt.nodes=cached.search.totalNodes;
-    rt.done=true; rt.started=true; noteRtCarry(); draw(); syncRealtimeUI(); extendRealtimePv(); return;
-  }
-  // reuse a saved analysis of this position at the same budget
-  if(!Realtime.isUnlimited(rt.budgetValue)&&typeof anaCache!=='undefined'){
-    const entry=anaCache.get(anaKey(rt.movesLen,nodes));
-    if(entry){ rt.pv=entry.search.bestPv||[]; rt.eval=entry.search.bestEval;
-      rt.depth=entry.search.depth; rt.nodes=entry.search.totalNodes;
-      rt.done=true; rt.started=true; noteRtCarry(); draw(); syncRealtimeUI(); extendRealtimePv(); return; }
+  const budget=unlimited?Infinity:Realtime.budgetNodes(rt.budgetValue);
+  // Seed once from records (position cache / saved analysis): a mate
+  // record is reused, not recomputed, but if budget remains it does
+  // not end the search -- the rest is spent looking for a faster mate.
+  if(!rt.seededCache&&!unlimited){
+    rt.seededCache=true;
+    const cached=cachedSearchResult(state.moves,budget);
+    const entry=cached?{search:cached.search}:
+      (typeof anaCache!=='undefined'?anaCache.get(anaKey(rt.movesLen,budget)):null);
+    if(entry&&entry.search&&entry.search.bestEval){
+      rt.pv=entry.search.bestPv||[]; rt.eval=entry.search.bestEval;
+      rt.candidates=entry.search.candidates||[];
+      rt.depth=entry.search.depth;
+      rt.spentNodes=entry.search.totalNodes||0;
+      rt.nodes=rt.spentNodes; rt.started=true; noteRtCarry();
+      draw(); syncRealtimeUI();
+      const incomplete=Realtime.matePvIncomplete(rt.eval,rt.pv,
+        pvEndsInWin(rt.movesLen,rt.pv));
+      if(rtShouldRefine(false,budget)){
+        rt.mateRefining=true;
+        if(incomplete){ rt.pendingRefine=true; extendRealtimePv();
+          if(!rt.extending&&rt.pendingRefine&&!rtPaused){
+            rt.pendingRefine=false; startRealtimeSearch(); } }
+        else startRealtimeSearch();
+      } else { rt.done=true; extendRealtimePv(); }
+      return;
+    }
   }
   if(!workerReady){ syncRealtimeUI(); return; } // ready handler retries
+  // Unlimited runs in doubling slices; finite mate refinement runs
+  // in chunks of the remaining budget. Either way the same live
+  // worker (transposition table intact) is reused, and each chunk
+  // starts one depth deeper so it searches for a shorter mate
+  // instead of re-proving the known one (Rapfi stops a search a few
+  // iterations after the first mate it finds).
+  const nodes=unlimited?(rt.sliceNodes||500000):
+    Math.max(0,budget-(rt.spentNodes||0));
+  if(nodes<=0){ rt.done=true; rt.mateRefining=false; syncRealtimeUI();
+    extendRealtimePv(); return; }
+  const startDepth=rt.mateRefining?
+    Math.min(99,Math.max((rt.depth||0)+1,(rt.refineDepth||0)+1)):1;
+  if(rt.mateRefining) rt.refineDepth=startDepth;
   rt.started=true;
   const key=rt.key;
-  const promise=engineAnalyzeMoves(state.moves.slice(),nodes,'realtime');
+  const promise=engineAnalyzeMoves(state.moves.slice(),nodes,'realtime',
+    null,null,{startDepth});
   if(pending){ pending.rtKey=key; pending.rtPvIdx=0; }
   syncRealtimeUI();
   promise.then(r=>{
@@ -814,21 +852,48 @@ function startRealtimeSearch(){
     rt.started=false;
     if(r.interrupted){ syncRealtimeUI(); return; }
     const search=Analysis.parseSearch(r.lines||[]);
-    cacheSearchResult(state.moves.slice(0,rt.movesLen),search,nodes);
-    rt.pv=search.bestPv||[]; rt.eval=search.bestEval;
-    rt.depth=search.depth; rt.nodes=search.totalNodes;
-    const mateIncomplete=Realtime.matePvIncomplete(search.bestEval,rt.pv,
-      pvEndsInWin(rt.movesLen,rt.pv));
-    rt.done=!unlimited||mateIncomplete;
-    if(!Realtime.isUnlimited(rt.budgetValue)&&typeof anaCache!=='undefined'){
-      anaCache.set(anaKey(rt.movesLen,nodes),
-        {search,wallMs:r.wallMs,budget:nodes});
+    rt.spentNodes=(rt.spentNodes||0)+(search.totalNodes||nodes);
+    const oldEv=effectiveRtEval();
+    const oldMate=oldEv&&(oldEv.kind==='mate'||oldEv.kind==='mated');
+    const newEv=search.bestEval;
+    const newMate=newEv&&(newEv.kind==='mate'||newEv.kind==='mated');
+    // Keep the tightest mate record: a later chunk that finds only a
+    // longer (or no) mate must not make the display regress.
+    const adopt=!oldMate||(newMate&&newEv.plies<oldEv.plies)||
+      (newMate&&newEv.plies===oldEv.plies&&
+        pvEndsInWin(rt.movesLen,search.bestPv||[])&&
+        !pvEndsInWin(rt.movesLen,rt.pv));
+    if(adopt){ rt.pv=search.bestPv||[]; rt.eval=newEv;
+      rt.candidates=search.candidates||[]; rt.extendedSig=null; }
+    if(search.depth!=null) rt.depth=Math.max(rt.depth||0,search.depth);
+    rt.nodes=rt.spentNodes;
+    const merged={bestMove:rt.pv[0]||search.bestMove,bestEval:rt.eval,
+      bestPv:rt.pv,candidates:rt.candidates||search.candidates||[],
+      depth:rt.depth,totalNodes:rt.spentNodes};
+    cacheSearchResult(state.moves.slice(0,rt.movesLen),merged,
+      unlimited?rt.spentNodes:budget);
+    if(!unlimited&&typeof anaCache!=='undefined'){
+      anaCache.set(anaKey(rt.movesLen,budget),
+        {search:merged,wallMs:r.wallMs,budget});
       saveAnaCache();
     }
     noteRtCarry();
+    const incomplete=Realtime.matePvIncomplete(rt.eval,rt.pv,
+      pvEndsInWin(rt.movesLen,rt.pv));
+    const refine=rtShouldRefine(unlimited,budget);
+    rt.mateRefining=refine||(unlimited&&!incomplete&&!oldMate&&!newMate);
     draw(); syncRealtimeUI();
-    if(rt.done) extendRealtimePv();
-    else { rt.sliceNodes=Math.min(nodes*2,64000000); startRealtimeSearch(); }
+    if(incomplete){
+      // Show the whole line first, then keep hunting for a faster mate.
+      rt.done=false; rt.pendingRefine=refine;
+      extendRealtimePv();
+      if(!rt.extending&&refine&&!rtPaused) startRealtimeSearch();
+      else if(!rt.extending&&!refine){ rt.done=true; syncRealtimeUI(); }
+    } else if(refine||unlimited){
+      rt.done=false;
+      if(unlimited) rt.sliceNodes=Math.min(nodes*2,64000000);
+      startRealtimeSearch();
+    } else { rt.done=true; rt.mateRefining=false; syncRealtimeUI(); }
   });
 }
 function maybeRealtime(){
@@ -856,7 +921,8 @@ function maybeRealtime(){
   if(carried==null) rtCarry=null;
   rt={key,pv:[],eval:null,depth:null,nodes:null,done:false,started:false,
     budgetValue:rtBudgetValue(),movesLen:state.moves.length,extending:false,extendNote:'',extendedSig:null,
-    carriedBound:carried,carriedWinnerBlack};
+    carriedBound:carried,carriedWinnerBlack,spentNodes:0,mateRefining:false,
+    pendingRefine:false,refineDepth:0,seededCache:false,candidates:[]};
   draw(); // clear the old overlay at once; stale results never show
   if(!rtPaused) startRealtimeSearch();
   syncRealtimeUI();
@@ -883,15 +949,26 @@ function onRealtimeProgress(line){
     if(m){ const pv=m[1].trim().split(/\s+/).map(s=>{
         const q=/(\d+),(\d+)/.exec(s); return q?{x:+q[1],y:+q[2]}:null;
       }).filter(Boolean);
-      // keep the extended line while progress only repeats its prefix
-      if(pv.length&&!(rt.extendedSig&&Realtime.isPrefix(pv,rt.pv))){
+      // During mate refinement keep the known line unless progress
+      // already shows a complete shorter win; otherwise the display
+      // would regress to a longer/truncated line mid-chunk.
+      const boundEv=effectiveRtEval();
+      const shorterWin=rt.mateRefining&&boundEv&&
+        (boundEv.kind==='mate'||boundEv.kind==='mated')&&
+        pvEndsInWin(rt.movesLen,pv)&&pv.length<boundEv.plies;
+      if(pv.length&&(!rt.mateRefining||shorterWin)&&
+         !(rt.extendedSig&&Realtime.isPrefix(pv,rt.pv))){
         rt.pv=pv; rt.extendedSig=null; rt.extendNote='';
       } }
     m=/^INFO EVAL (\S+)/.exec(line);
-    if(m) rt.eval=Analysis.parseEvalToken(m[1]);
+    if(m){ const ev=Analysis.parseEvalToken(m[1]);
+      const boundEv=effectiveRtEval();
+      if(!rt.mateRefining||(ev&&(ev.kind==='mate'||ev.kind==='mated')&&
+         boundEv&&ev.plies<boundEv.plies)) rt.eval=ev; }
   }
   m=/^INFO DEPTH (\d+)/.exec(line); if(m) rt.depth=+m[1];
-  m=/^INFO TOTALNODES (\d+)/.exec(line); if(m) rt.nodes=+m[1];
+  m=/^INFO TOTALNODES (\d+)/.exec(line);
+  if(m) rt.nodes=(rt.mateRefining?(rt.spentNodes||0):0)+(+m[1]);
   if(rt.pv&&rt.pv.length) noteRtCarry();
   draw(); syncRealtimeUI();
   // A proven mate with a truncated PV (e.g. -M22 but only 11 stones)
@@ -1007,7 +1084,7 @@ function updateAnaBudgetLabel(){ const b=$('anaAll');
 })();
 function anaKey(prefixLen,budget){ return Analysis.positionKey(state.rule,state.moves,prefixLen,budget); }
 function engineAnalyze(prefixLen,budget){ return engineAnalyzeMoves(state.moves.slice(0,prefixLen),budget); }
-function engineAnalyzeMoves(moves,budget,kind,rule,timeoutMs){
+function engineAnalyzeMoves(moves,budget,kind,rule,timeoutMs,opts){
   return new Promise(resolve=>{
     const prefixLen=moves.length;
     const color=prefixLen%2===0?Rules.BLACK:Rules.WHITE;
@@ -1028,15 +1105,57 @@ function engineAnalyzeMoves(moves,budget,kind,rule,timeoutMs){
       },Math.max(0,timeoutMs));
     }
     worker.postMessage({type:'analyze',id,rule:(rule||state.rule)==='renju'?4:0,
-      nodes:budget,own,opp});
+      nodes:budget,own,opp,
+      startDepth:opts&&opts.startDepth,maxDepth:opts&&opts.maxDepth});
   });
+}
+// One analysis search that does not stop at the first mate: while
+// budget remains and the mate is not already minimal, further chunks
+// (deeper start_depth, same live worker/TT) look for a faster mate.
+// The tightest mate record is kept; display never regresses.
+async function analyzeMovesMateRefining(moves,budget,kind,rule,shouldContinue){
+  let spent=0,depth=0,best=null,wallMs=0;
+  while(true){
+    const chunk=Math.max(0,budget-spent);
+    if(chunk<=0) break;
+    const startDepth=best?Math.min(99,depth+1):1;
+    const r=await engineAnalyzeMoves(moves,chunk,kind,rule,null,{startDepth});
+    if(r.interrupted) return best?{search:best,wallMs,spent,interrupted:true}:null;
+    wallMs+=r.wallMs||0;
+    const search=Analysis.parseSearch(r.lines||[]);
+    spent+=search.totalNodes||chunk;
+    if(search.depth!=null) depth=Math.max(depth,search.depth);
+    const be=best&&best.bestEval, ne=search.bestEval;
+    const bMate=be&&(be.kind==='mate'||be.kind==='mated');
+    const nMate=ne&&(ne.kind==='mate'||ne.kind==='mated');
+    if(!best||!bMate||(nMate&&ne.plies<be.plies)) best=search;
+    best={...best,depth,totalNodes:spent};
+    cacheSearchResult(moves,best,budget);
+    const ev=best.bestEval;
+    const pvWin=best.bestPv&&best.bestPv.length&&
+      pvEndsInWin(moves.length,best.bestPv);
+    if(!Realtime.shouldRefineMate({evalObj:ev,
+        pvLength:pvWin?best.bestPv.length:null,depth,spent,budget,
+        unlimited:false})) break;
+    if(shouldContinue&&!shouldContinue()) break;
+  }
+  return best?{search:best,wallMs,spent}:null;
 }
 async function analyzePosition(prefixLen,budget){
   const key=anaKey(prefixLen,budget);
-  if(anaCache.has(key)) return anaCache.get(key);
-  const r=await engineAnalyze(prefixLen,budget);
-  if(r.interrupted) return null;
-  const entry={search:Analysis.parseSearch(r.lines||[]),wallMs:r.wallMs,budget};
+  if(anaCache.has(key)){
+    const entry=anaCache.get(key);
+    const ev=entry.search.bestEval;
+    // A saved mate found with budget to spare is refined, not just reused.
+    if(!Realtime.shouldRefineMate({evalObj:ev,pvLength:null,
+        depth:entry.search.depth,spent:entry.search.totalNodes||0,
+        budget,unlimited:false})) return entry;
+  }
+  const moves=state.moves.slice(0,prefixLen);
+  const out=await analyzeMovesMateRefining(moves,budget,'analyze',null,
+    ()=>!anaStopFlag);
+  if(!out) return null;
+  const entry={search:out.search,wallMs:out.wallMs,budget};
   anaCache.set(key,entry); saveAnaCache();
   return entry;
 }
@@ -1107,9 +1226,10 @@ async function researchCandidates(prefixLen,budget){
     $('anaProgress').textContent='他の候補を再探索中：'+(k+1)+'／'+targets.length+
       '手（各'+(perBudget/10000)+'万局面）…';
     const moves=state.moves.slice(0,prefixLen).concat([targets[k]]);
-    const r=await engineAnalyzeMoves(moves,perBudget);
-    if(r.interrupted) break;
-    const search=Analysis.parseSearch(r.lines||[]);
+    const out=await analyzeMovesMateRefining(moves,perBudget,'analyze',null,
+      ()=>!anaStopFlag);
+    if(!out) break;
+    const search=out.search;
     results.push({move:targets[k],eval:Analysis.negate(search.bestEval),
       depth:search.depth,pv:[targets[k]].concat(search.bestPv||[])});
   }
@@ -1491,12 +1611,12 @@ async function prepareQuiz(){
   quiz.preparing=true; render();
   analyzing=true;
   const budget=anaBudgetValue();
-  const r=await engineAnalyzeMoves(p.moves,budget,'analyze',p.rule);
+  const out=await analyzeMovesMateRefining(p.moves,budget,'analyze',p.rule);
   analyzing=false;
   if(!quiz) return;
   quiz.preparing=false;
-  if(!r.interrupted){
-    const search=Analysis.parseSearch(r.lines||[]);
+  if(out){
+    const search=out.search;
     p.bestMove=search.bestMove; p.bestEval=search.bestEval;
     p.candidates=search.candidates;
     if(p.savedId){ const sp=savedPositions.find(q=>q.id===p.savedId);
@@ -1524,11 +1644,11 @@ async function answerQuiz(x,y){
     if(!workerReady){ statusMsg='エンジン再読み込み中。準備ができてから答える'; render(); return; }
     analyzing=true; statusMsg='答えを調べている…'; render();
     const budget=anaBudgetValue();
-    const r=await engineAnalyzeMoves(p.moves.concat([tap]),budget,'analyze',p.rule);
+    const out=await analyzeMovesMateRefining(p.moves.concat([tap]),budget,'analyze',p.rule);
     analyzing=false;
     if(!quiz) return;
-    if(r.interrupted){ statusMsg='調べるのを中断した。もう一度選ぶ'; render(); return; }
-    tapEval=Analysis.negate(Analysis.parseSearch(r.lines||[]).bestEval);
+    if(!out){ statusMsg='調べるのを中断した。もう一度選ぶ'; render(); return; }
+    tapEval=Analysis.negate(out.search.bestEval);
   }
   const result=Learning.judgeAnswer({tap,bestMove:p.bestMove,
     bestEval:p.bestEval,tapEval});

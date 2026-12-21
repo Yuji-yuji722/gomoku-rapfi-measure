@@ -39,6 +39,29 @@
     return (isFinite(n) && n >= 1000) ? n : 500000;
   }
   function isUnlimited(v) { return v === 'unlimited'; }
+  // Shortest possible mate: side to move wins on its next move (1 ply);
+  // a mated side to move loses on the opponent's move (2 plies).
+  function mateLowerBound(evalObj) {
+    if (!evalObj) return null;
+    if (evalObj.kind === 'mate') return 1;
+    if (evalObj.kind === 'mated') return 2;
+    return null;
+  }
+  function isMinimalMate(evalObj, pvLength) {
+    const lo = mateLowerBound(evalObj);
+    if (lo == null) return false;
+    return Math.min(evalObj.plies, pvLength == null ? Infinity : pvLength) <= lo;
+  }
+  // After a mate is found, keep looking for a faster one until the
+  // budget is spent (finite), pause/move (caller), or the mate is
+  // already minimal. Search depth alone is not a proven lower bound
+  // (extensions/pruning), so it never stops the hunt by itself.
+  function shouldRefineMate(o) {
+    if (!o || !o.evalObj || mateLowerBound(o.evalObj) == null) return false;
+    if (isMinimalMate(o.evalObj, o.pvLength)) return false;
+    if (o.unlimited) return true;
+    return (o.spent || 0) < (o.budget || 0);
+  }
   // Identity of one analysis target; a result is shown only while the
   // current position still has this key (stale results are dropped).
   function positionKey(rule, moves, budgetValue) {
@@ -70,7 +93,8 @@
   const api = { PV_CAP, DISPLAY_MODES, normalizeDisplayMode, displayCap,
     visiblePv, matePvIncomplete, isPrefix,
     UNLIMITED_NODES, budgetNodes, isUnlimited,
-    positionKey, overlayStones, shouldRun };
+    positionKey, overlayStones, shouldRun, mateLowerBound, isMinimalMate,
+    shouldRefineMate };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.Realtime = api;
 })(typeof window !== 'undefined' ? window : this);
