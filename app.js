@@ -34,10 +34,71 @@ let state=null, worker=null, workerReady=false, searchSeq=0, pending=null, lastB
 let statusMsg='';
 let thinkInfo=null, lastSearch=null; // {depth,eval,nodes,pv} / last AI search summary
 
+// ---- Computation reuse: persistent TT + position records ----
+// IndexedDB holds (1) Rapfi's whole transposition-table dump and
+// (2) every position record. Both survive reload, new games, mode
+// switches and worker restarts (interrupt/watchdog reload the TT
+// from memory/IDB). Dump is throttled: ~1.3s/2.2MB after 500k
+// nodes (measured), so at most once per 20s of searching, plus on
+// page hide. Limits: TT is 32MB finite, old entries are replaced;
+// a dump reflects the last completed dump, not the final instant.
+let ttBytes=null, ttRestored=false, lastTTDump=0, ttDumpTimer=null;
+let reuseLoaded=false, ttLoadSent=false;
+let idb=null;
+function idbOpen(){ return new Promise(res=>{
+  if(typeof indexedDB==='undefined') return res(null);
+  try{ const r=indexedDB.open('gomoku-reuse',1);
+    r.onupgradeneeded=()=>r.result.createObjectStore('kv');
+    r.onsuccess=()=>res(r.result); r.onerror=()=>res(null);
+  }catch(e){ res(null); } }); }
+function idbPut(k,v){ if(!idb) return;
+  try{ idb.transaction('kv','readwrite').objectStore('kv').put(v,k); }catch(e){} }
+function idbGet(k){ return new Promise(res=>{ if(!idb) return res(null);
+  try{ const r=idb.transaction('kv').objectStore('kv').get(k);
+    r.onsuccess=()=>res(r.result||null); r.onerror=()=>res(null);
+  }catch(e){ res(null); } }); }
+async function loadReuseStore(){
+  idb=await idbOpen();
+  if(!idb){ reuseLoaded=true;
+    if(worker&&workerReady&&!ttLoadSent){ ttLoadSent=true;
+      try{ worker.postMessage({type:'loadTT',bytes:null}); }catch(e){} }
+    return; }
+  const tt=await idbGet('tt'); if(tt) ttBytes=tt;
+  const recs=await idbGet('posCache');
+  if(Array.isArray(recs)) for(const [k,v] of recs)
+    if(!posCache.has(k)) posCache.set(k,v);
+  reuseLoaded=true;
+  if(worker&&workerReady&&!ttLoadSent){ ttLoadSent=true;
+    try{ worker.postMessage({type:'loadTT',bytes:ttBytes}); }catch(e){} }
+}
+function scheduleTTDump(){
+  if(Date.now()-lastTTDump<20000||ttDumpTimer) return;
+  ttDumpTimer=setTimeout(()=>{ ttDumpTimer=null;
+    if(pending){ scheduleTTDump(); return; }
+    lastTTDump=Date.now();
+    try{ worker.postMessage({type:'dumpTT'}); }catch(e){}
+    persistPosCache();
+  },1500);
+}
+let posPersistTimer=null;
+function persistPosCache(){
+  if(posPersistTimer) return;
+  posPersistTimer=setTimeout(()=>{ posPersistTimer=null;
+    idbPut('posCache',[...posCache.entries()].slice(-5000)); },1000);
+}
+if(typeof addEventListener!=='undefined')
+  addEventListener('pagehide',()=>{ lastTTDump=0; scheduleTTDump(); persistPosCache(); });
 function startWorker(){
-  workerReady=false; worker=new Worker('app-worker.js?v=2');
+  workerReady=false; ttLoadSent=false; worker=new Worker('app-worker.js?v=3');
   worker.onmessage=ev=>{ const d=ev.data;
-    if(d.type==='ready'){ workerReady=true; render(); maybeAI(); maybeRealtime(); }
+    if(d.type==='ready'){ workerReady=true;
+      // Restore all past computation (TT dump) before any search;
+      // worker queues searches until this arrives.
+      if(reuseLoaded&&!ttLoadSent){ ttLoadSent=true;
+        try{ worker.postMessage({type:'loadTT',bytes:ttBytes}); }catch(e){} }
+      render(); maybeAI(); maybeRealtime(); }
+    else if(d.type==='ttDump'&&d.bytes){ ttBytes=d.bytes; idbPut('tt',d.bytes); }
+    else if(d.type==='ttLoaded'){ ttRestored=!!d.ok; }
     else if(d.type==='progress'&&pending&&d.id===pending.id&&pending.kind==='realtime'){
       onRealtimeProgress(d.line);
     }
@@ -50,7 +111,7 @@ function startWorker(){
       m=/INFO EVAL (\S+)/.exec(d.line); if(m) thinkInfo.eval=m[1];
       m=/INFO TOTALNODES (\d+)/.exec(d.line); if(m) thinkInfo.nodes=+m[1];
     }
-    else if(d.type==='result'&&pending&&d.id===pending.id){ const p=pending; pending=null; stopThinkUI(); p.resolve(d); }
+    else if(d.type==='result'&&pending&&d.id===pending.id){ const p=pending; pending=null; stopThinkUI(); p.resolve(d); scheduleTTDump(); }
     else if(d.type==='error'){ statusMsg='エンジンエラー: '+d.message; render(); }
   };
   worker.onerror=e=>{ statusMsg='Workerエラー: '+e.message; render(); };
@@ -95,6 +156,7 @@ async function openingSearch(moves,budget,label){
   stopThinkUI();
   if(r.interrupted){ statusMsg='AIは開局の考えを中断した'; return null; }
   const search=Analysis.parseSearch(r.lines||[]);
+  cacheSearchResult(moves,search,budget);
   lastSearch={move:label,budget,nodes:search.totalNodes,wallMs:r.wallMs,
     eval:Analysis.score(search.bestEval),provisional:false};
   return search;
@@ -223,6 +285,8 @@ async function maybeAI(){
       let placed=res.ok?mv:null;
       if(!res.ok){ const f=firstLegal(); if(f&&Game.applyMove(state,f.x,f.y).ok) placed=f; }
       if(placed){
+        if(!r.interrupted&&r.lines) cacheSearchResult(state.moves.slice(0,idx),
+          Analysis.parseSearch(r.lines),nodes);
         const msg=(r.lines||[]).filter(l=>l.startsWith('MESSAGE Speed')).pop()||'';
         const nm=/Node (\d+)K/.exec(msg);
         lastSearch={move:Rules.coordName(placed.x,placed.y),budget:nodes,
@@ -548,7 +612,8 @@ function cacheSearchResult(moves,search,budget){
       candidates:[{move:pv[i],eval:ev,pv:pv.slice(i)}],
       depth:search.depth,totalNodes:search.totalNodes}});
   }
-  while(posCache.size>600) posCache.delete(posCache.keys().next().value);
+  while(posCache.size>5000) posCache.delete(posCache.keys().next().value);
+  persistPosCache();
 }
 function cachedSearchResult(moves,minBudget){
   const e=posCache.get(posCacheKey(moves));
@@ -1818,7 +1883,7 @@ if($('savedImport')) $('savedImport').onclick=()=>{
     if(rd&&$('rtDisplay')&&Realtime.DISPLAY_MODES.includes(rd))
       $('rtDisplay').value=rd; }catch(e){}
   loadAnaCache(); loadLearning();
-  startWorker(); render();
+  loadReuseStore(); startWorker(); render();
 })();
 
 

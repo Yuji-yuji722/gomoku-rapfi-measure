@@ -1,6 +1,9 @@
 // Rapfi WASM worker for play and analysis. GPL-3.0-or-later.
 importScripts('rapfi-single-simd128.js');
-let mod=null, lines=[], curId=null;
+let mod=null, lines=[], curId=null, ttReady=false, queued=[];
+// TT dump/load via FS_createDevice char device (FS.readFile not
+// exported by the glue; verified in Node: 500k search dump 2.2MB,
+// load restores). Searches queue until load decision arrives.
 async function init(){
   const t0=performance.now();
   mod=await Rapfi({noExitRuntime:true, locateFile:p=>p,
@@ -11,9 +14,30 @@ async function init(){
   postMessage({type:'ready',initMs:Math.round(performance.now()-t0)});
 }
 init().catch(e=>postMessage({type:'error',message:String(e&&e.message||e)}));
-onmessage=ev=>{
-  const d=ev.data; if(!mod) return;
-  if(d.type!=='search'&&d.type!=='analyze') return;
+function loadTT(bytes){
+  let ok=false;
+  if(bytes&&(bytes.length||bytes.byteLength)){
+    try{ let idx=0; const buf=new Uint8Array(bytes);
+      try{mod.FS_unlink('/dev/ttload');}catch(e){}
+      mod.FS_createDevice('/dev','ttload',()=>idx<buf.length?buf[idx++]:null,()=>{});
+      lines=[]; mod.sendCommand('YXHASHLOAD /dev/ttload');
+      ok=lines.some(l=>l.includes('loaded successfully'));
+    }catch(e){}
+  }
+  ttReady=true;
+  postMessage({type:'ttLoaded',ok});
+  const q=queued; queued=[]; q.forEach(runSearch);
+}
+function dumpTT(){
+  try{ const captured=[];
+    try{mod.FS_unlink('/dev/ttdump');}catch(e){}
+    mod.FS_createDevice('/dev','ttdump',()=>null,c=>{captured.push(c&255);});
+    lines=[]; mod.sendCommand('YXHASHDUMP /dev/ttdump');
+    const buf=new Uint8Array(captured);
+    postMessage({type:'ttDump',bytes:buf.buffer},[buf.buffer]);
+  }catch(e){ postMessage({type:'ttDump',bytes:null}); }
+}
+function runSearch(d){
   lines=[]; curId=d.id;
   const send=c=>mod.sendCommand(c);
   send('START 15'); send('INFO rule '+d.rule); send('INFO thread_num 1');
@@ -31,4 +55,12 @@ onmessage=ev=>{
   const move=lines.filter(l=>/^\d+,\d+$/.test(l)).pop()||'';
   const evalLine=lines.filter(l=>l.startsWith('INFO EVAL')).pop()||'';
   postMessage({type:'result',id:d.id,wallMs:Math.round(performance.now()-t0),move,evalLine,lines});
+}
+onmessage=ev=>{
+  const d=ev.data; if(!mod) return;
+  if(d.type==='loadTT'){ loadTT(d.bytes); return; }
+  if(d.type==='dumpTT'){ if(ttReady) dumpTT(); return; }
+  if(d.type!=='search'&&d.type!=='analyze') return;
+  if(!ttReady){ queued.push(d); return; }
+  runSearch(d);
 };
