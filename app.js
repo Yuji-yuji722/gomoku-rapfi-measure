@@ -591,7 +591,10 @@ async function extensionCandidates(moves,remaining,winnerMover,kind,onPending,un
     const search=Analysis.parseSearch(r.lines||[]);
     const cands=search.candidates&&search.candidates.length?search.candidates:
       (search.bestMove?[{move:search.bestMove,eval:search.bestEval}]:[]);
-    if(Analysis.chooseExtensionCandidate(cands,remaining,winnerMover))
+    // Any mate candidate is enough to proceed (bound-based rejection
+    // abandoned proven mates); escalate only when the search cannot
+    // prove the mate at all. extendPv backtracks over candidates.
+    if(Analysis.sortedExtensionCandidates(cands,remaining,winnerMover).length)
       return {candidates:cands};
   }
   return {candidates:[]}; // no move keeps the mate: extension stops
