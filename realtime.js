@@ -135,7 +135,22 @@
     }
     return null;
   }
-  const api = { PV_CAP, DISPLAY_MODES, normalizeDisplayMode, displayCap,
+  // Chunked search restarts depth/nodes each slice (video 2026-12-21:
+  // depth 10,14,16,18,1... and PV flickering). Display state must be
+  // monotonic per position: depth = max reached, nodes = cumulative,
+  // PV/eval replaced only by a result at >= shown depth (or first).
+  function mergeProgress(cur, prog) {
+    const depth = Math.max(cur.depth || 0, prog.depth || 0) || null;
+    const nodes = Math.max(cur.nodes || 0,
+      (cur.spentNodes || 0) + (prog.chunkNodes || 0)) || null;
+    const better = !cur.pv || !cur.pv.length || !cur.eval ||
+      (prog.depth || 0) >= (cur.depth || 0);
+    return { depth, nodes,
+      pv: better && prog.pv && prog.pv.length ? prog.pv : cur.pv,
+      eval: better && prog.eval ? prog.eval : cur.eval,
+      replaced: !!(better && prog.pv && prog.pv.length) };
+  }
+  const api = { mergeProgress, PV_CAP, DISPLAY_MODES, normalizeDisplayMode, displayCap,
     visiblePv, matePvIncomplete, isPrefix,
     UNLIMITED_NODES, budgetNodes, isUnlimited,
     positionKey, overlayStones, shouldRun, mateLowerBound, isMinimalMate,

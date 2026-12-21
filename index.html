@@ -47,9 +47,9 @@ button:disabled{opacity:.35;cursor:default;transform:none;box-shadow:none}
 #board{display:block;margin:0 auto;touch-action:manipulation;max-width:100%;
 border:6px solid #8a6b3f;border-radius:18px;box-shadow:0 10px 24px -10px rgba(0,0,0,.45)}
 .boardCol .controls{margin-top:12px}
-#status{font-size:15.5px;font-weight:800;margin:10px 0;height:calc(1.55em*3);overflow:hidden;overflow-wrap:anywhere}
-#lastSearch,#anaProgress{height:calc(1.6em*2);overflow:hidden;overflow-wrap:anywhere;margin:4px 0}
-#rtInfo{min-height:calc(1.6em*2);overflow-wrap:anywhere;margin:10px 0 4px;font-size:13.5px;
+#status{font-size:15.5px;font-weight:800;margin:10px 0;min-height:calc(1.55em*3);line-height:1.55;overflow-wrap:anywhere}
+#lastSearch,#anaProgress{min-height:calc(1.6em*2);line-height:1.6;overflow-wrap:anywhere;margin:4px 0}
+#rtInfo{min-height:calc(1.6em*2);height:auto;line-height:1.6;overflow:visible;overflow-wrap:anywhere;word-break:break-word;margin:10px 0 4px;font-size:13.5px;
 background:#fffdf9;border-radius:20px;padding:10px 14px}
 #rtInfo:empty{display:none}
 /* realtime: oversized-knob toggle + dome segmented feel */
@@ -257,5 +257,5 @@ button:hover,select:hover,#anaList button.selected{transform:none}}
 <script src="boardview.js?v=3"></script>
 <script src="learning.js?v=2"></script>
 <script src="realtime.js?v=5"></script>
-<script src="app.js?v=37"></script>
+<script src="app.js?v=38"></script>
 </body></html>

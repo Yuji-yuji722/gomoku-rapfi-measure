@@ -983,7 +983,7 @@ function startRealtimeSearch(){
     if(adopt){ rt.pv=search.bestPv||[]; rt.eval=newEv;
       rt.candidates=search.candidates||[]; rt.extendedSig=null; }
     if(search.depth!=null) rt.depth=Math.max(rt.depth||0,search.depth);
-    rt.nodes=rt.spentNodes;
+    rt.nodes=Math.max(rt.nodes||0,rt.spentNodes);
     const merged={bestMove:rt.pv[0]||search.bestMove,bestEval:rt.eval,
       bestPv:rt.pv,candidates:rt.candidates||search.candidates||[],
       depth:rt.depth,totalNodes:rt.spentNodes};
@@ -1110,23 +1110,30 @@ function onRealtimeProgress(line){
       const shorterWin=rt.mateRefining&&boundEv&&
         (boundEv.kind==='mate'||boundEv.kind==='mated')&&
         pvEndsInWin(rt.movesLen,pv)&&pv.length<=boundEv.plies;
-      if(pv.length&&(!rt.mateRefining||shorterWin)&&
+      const pvBetter=Realtime.mergeProgress(
+        {depth:rt.depth,pv:rt.pv,eval:rt.eval},
+        {depth:pending.rtChunkDepth||0,pv}).replaced;
+      if(pv.length&&pvBetter&&(!rt.mateRefining||shorterWin)&&
          !(rt.extendedSig&&Realtime.isPrefix(pv,rt.pv))){
         rt.pv=pv; rt.extendedSig=null; rt.extendNote='';
       } }
     m=/^INFO EVAL (\S+)/.exec(line);
     if(m){ const ev=Analysis.parseEvalToken(m[1]);
       const boundEv=effectiveRtEval();
-      if(!rt.mateRefining||(ev&&(ev.kind==='mate'||ev.kind==='mated')&&
-         boundEv&&ev.plies<boundEv.plies)){
+      const evBetter=!rt.eval||(pending.rtChunkDepth||0)>=(rt.depth||0);
+      if(evBetter&&(!rt.mateRefining||(ev&&(ev.kind==='mate'||ev.kind==='mated')&&
+         boundEv&&ev.plies<boundEv.plies))){
         if(ev&&boundEv&&ev.plies<boundEv.plies){
           rt.extendNote=''; rt.extendedSig=null;
           rt.reconstructFailedSig=null; }
         rt.eval=ev; } }
   }
-  m=/^INFO DEPTH (\d+)/.exec(line); if(m) rt.depth=+m[1];
+  m=/^INFO DEPTH (\d+)/.exec(line);
+  if(m){ pending.rtChunkDepth=+m[1];
+    rt.depth=Realtime.mergeProgress({depth:rt.depth},{depth:+m[1]}).depth; }
   m=/^INFO TOTALNODES (\d+)/.exec(line);
-  if(m) rt.nodes=(rt.mateRefining?(rt.spentNodes||0):0)+(+m[1]);
+  if(m) rt.nodes=Realtime.mergeProgress(
+    {nodes:rt.nodes,spentNodes:rt.spentNodes||0},{chunkNodes:+m[1]}).nodes;
   if(rt.pv&&rt.pv.length) noteRtCarry();
   // First progress paints at once; later lines at most every 100ms
   // (canvas redraw per INFO line only adds jank).
