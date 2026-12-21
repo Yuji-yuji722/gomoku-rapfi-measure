@@ -41,11 +41,12 @@ button{cursor:pointer;position:relative;isolation:isolate;overflow:hidden;
 transition:background .15s,color .15s,box-shadow .25s var(--bounce);
 box-shadow:0 3px 0 #b6ab9b,0 8px 14px -10px rgba(80,70,55,.5)}
 /* gimmick lives INSIDE the fixed outer box: inner pill bulges, clipped */
-button::before{pointer-events:none;content:"";position:absolute;inset:3px;z-index:-1;
-border-radius:inherit;background:linear-gradient(180deg,rgba(255,255,255,.75),rgba(255,255,255,0) 55%,rgba(80,70,55,.08));
-transform:scale(.94,.82);opacity:.55;transition:transform .3s var(--bounce),opacity .2s}
-button:hover{background:#f4efe5;box-shadow:0 4px 0 #b6ab9b,0 12px 18px -10px rgba(80,70,55,.55)}
+button::before{pointer-events:none;content:"";position:absolute;inset:2px;z-index:-1;
+border-radius:inherit;background:linear-gradient(180deg,#efe8da,#ddd2bf);
+transform:scale(.45,.35);opacity:0;transition:transform .32s var(--bounce),opacity .18s}
+button:hover{background:#fffdf9;box-shadow:0 5px 0 #a99c88,0 14px 20px -10px rgba(80,70,55,.6)}
 button:hover::before{transform:scale(1,1);opacity:1}
+#new::before,#anaPosition::before,.stepBtn.plus::before,#rtDisplay::before{background:linear-gradient(180deg,#8a8175,#6f675c)}
 button:active{box-shadow:0 1px 0 #b6ab9b,0 4px 8px -6px rgba(80,70,55,.5)}
 button:active::before{transform:scale(.96,.78);opacity:.8}
 button .glyph{pointer-events:none;display:inline-block;transition:transform .3s var(--bounce)}
@@ -274,5 +275,5 @@ select,button,input[type=number],input[type=text]{min-height:46px}
 <script src="boardview.js?v=3"></script>
 <script src="learning.js?v=2"></script>
 <script src="realtime.js?v=5"></script>
-<script src="app.js?v=40"></script>
+<script src="app.js?v=41"></script>
 </body></html>
