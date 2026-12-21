@@ -335,11 +335,12 @@
           if(!r.ok) return {ok:false,reason:'開局の記録が不正: '+r.reason}; }
       }
     }
+    s.hints=(meta.hints||'').split(',').filter(x=>x!=='').map(Number).filter(n=>isFinite(n)&&n>=0);
     return {ok:true,state:s,format:ex.format};
   }
   // include swapResolvedAt in export for exact round-trip
   const _format=formatKifu;
-  formatKifu=function(s){ return _format(s).replace('# blackPlayer:', '# swapResolvedAt: '+(s.swapResolvedAt==null?'':s.swapResolvedAt)+'\n# blackPlayer:'); };
+  formatKifu=function(s){ return _format(s).replace('# blackPlayer:', '# swapResolvedAt: '+(s.swapResolvedAt==null?'':s.swapResolvedAt)+'\n# hints: '+((s.hints||[]).join(','))+'\n# blackPlayer:'); };
   const api={newGame,turnColor,actorToPlace,actorToChoose,applyMove,applyChoice,
     applyCandidate,candidatesSymmetric,taraRadius,isOpeningMove,undo,resign,formatKifu,formatKifuPlain,parseKifu,extractMoves};
   if(typeof module!=='undefined'&&module.exports) module.exports=api; else root.Game=api;

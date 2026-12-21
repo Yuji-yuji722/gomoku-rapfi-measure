@@ -139,6 +139,10 @@ font-size:14.5px;line-height:1.75;white-space:pre-wrap}
 #anaDetail button{margin:10px 8px 2px 0}
 .learnBox:empty{display:none}
 .learnBox{margin:8px 0}
+#hintInfo,#editorInfo,#summaryBox{background:#fffdf9;border-radius:22px;padding:12px 14px;font-size:14px;line-height:1.7;white-space:pre-wrap;margin:8px 0}
+#hintInfo:empty,#editorInfo:empty,#summaryBox:empty{display:none}
+#evalGraph{width:100%;height:90px;display:block;background:#fffdf9;border-radius:16px}
+.toolBtn[aria-pressed="true"]{background:#45403a;color:#fffdf9}
 .savedRow{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin:6px 0;font-size:14px}
 .savedRow button{min-height:44px;padding:6px 12px;font-size:13.5px}
 #replayInfo{font-size:13.5px;color:var(--muted);font-weight:800}
@@ -191,6 +195,7 @@ select,button,input[type=number],input[type=text]{min-height:46px}
 </div>
 <div id="rtInfo"></div>
 <div id="lastSearch" class="note"></div>
+<div id="hintInfo"></div>
 <div id="status">エンジン読み込み中…（初回は約40MBの読み込みがある）</div>
 <div class="controls" id="choice" style="display:none">
 <button data-choice="black">黒を取る</button>
@@ -212,6 +217,7 @@ select,button,input[type=number],input[type=text]{min-height:46px}
 <button id="resign">投了</button>
 <button id="rematch">再戦</button>
 <button id="interrupt">中断</button>
+<button id="hintBtn">ヒント</button>
 </div>
 </div><div class="sideCol">
 <h3>棋譜・分析（手を押すと盤がその局面になる）</h3>
@@ -238,6 +244,31 @@ select,button,input[type=number],input[type=text]{min-height:46px}
 <div id="anaList"></div>
 </div>
 <div id="anaDetail"></div>
+<h3 style="margin-top:18px">対局のまとめ</h3>
+<div class="controls"><button id="summaryBtn">まとめを作る</button></div>
+<canvas id="evalGraph" width="640" height="180" aria-label="評価の移り変わり"></canvas>
+<div id="summaryBox"></div>
+<div id="summaryLinks" class="controls"></div>
+<h3 style="margin-top:18px">局面を作る</h3>
+<div class="controls">
+<button id="editorToggle" aria-pressed="false">局面作りに入る</button>
+<button class="toolBtn" id="toolBlack" aria-pressed="true">黒を置く</button>
+<button class="toolBtn" id="toolWhite" aria-pressed="false">白を置く</button>
+<button class="toolBtn" id="toolErase" aria-pressed="false">消す</button>
+<label>手番 <select id="editorSide"><option value="black">黒</option><option value="white">白</option></select></label>
+<label>ルール <select id="editorRule"><option value="freestyle">禁手なし</option><option value="renju">連珠</option></select></label>
+</div>
+<div class="controls">
+<button id="editorClear">全部消す</button>
+<button id="editorFromGame">今の局面を取り込む</button>
+<button id="editorAnalyze">この局面を分析</button>
+<button id="editorStart">この局面から対局</button>
+<button id="editorSave">局面作りを保存</button>
+<button id="editorExport">書き出す</button>
+<button id="editorImport">読み込む</button>
+</div>
+<div id="editorInfo"></div>
+<div id="editorList"></div>
 <h3 style="margin-top:18px">学習</h3>
 <div class="controls">
 <input id="learnMemo" type="text" placeholder="局面のメモ（任意）">
@@ -275,5 +306,6 @@ select,button,input[type=number],input[type=text]{min-height:46px}
 <script src="boardview.js?v=3"></script>
 <script src="learning.js?v=2"></script>
 <script src="realtime.js?v=5"></script>
-<script src="app.js?v=43"></script>
+<script src="features.js?v=1"></script>
+<script src="app.js?v=44"></script>
 </body></html>
