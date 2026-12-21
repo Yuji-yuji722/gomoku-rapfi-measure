@@ -1619,3 +1619,34 @@ if($('savedImport')) $('savedImport').onclick=()=>{
   startWorker(); render();
 })();
 
+
+// 9.2 gimmick: budget +/- flip tiles around number inputs (plain DOM, guarded
+// so simulated-DOM tests without createElement/insertBefore are unaffected).
+(function(){
+  try{
+    if(typeof document==='undefined'||!document.createElement||!document.querySelectorAll) return;
+    document.querySelectorAll('input[type=number]').forEach(function(inp){
+      if(!inp.parentNode||!inp.parentNode.insertBefore) return;
+      var wrap=document.createElement('span'); wrap.className='stepper';
+      var minus=document.createElement('button'); minus.type='button';
+      minus.className='stepBtn minus'; minus.textContent='−';
+      minus.setAttribute('aria-label','減らす');
+      var plus=document.createElement('button'); plus.type='button';
+      plus.className='stepBtn plus'; plus.textContent='＋';
+      plus.setAttribute('aria-label','増やす');
+      inp.parentNode.insertBefore(wrap,inp);
+      wrap.appendChild(minus); wrap.appendChild(inp); wrap.appendChild(plus);
+      function step(dir,btn){
+        var st=parseInt(inp.step,10)||10000;
+        var v=(parseInt(inp.value,10)||0)+dir*st;
+        var mn=parseInt(inp.min,10); if(isFinite(mn)&&v<mn) v=mn;
+        inp.value=String(v);
+        btn.classList.remove('flip'); void btn.offsetWidth; btn.classList.add('flip');
+        inp.classList.remove('numFlip'); void inp.offsetWidth; inp.classList.add('numFlip');
+        inp.dispatchEvent(new Event('change',{bubbles:true}));
+      }
+      minus.onclick=function(){step(-1,minus);};
+      plus.onclick=function(){step(1,plus);};
+    });
+  }catch(e){}
+})();
