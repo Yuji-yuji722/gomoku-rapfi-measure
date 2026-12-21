@@ -574,6 +574,22 @@ function cancelRealtimeSearch(){
 // Mate PV extension: engine PV is truncated, so a proven mate was shown
 // only part-way. Re-search the continuation move by move (100k each, mate
 // positions stop early) until five is completed, updating the overlay.
+// Extension search: candidates must keep the proven mate within the
+// remaining plies; escalate budget once before giving up honestly.
+async function extensionCandidates(moves,remaining,winnerMover,kind,onPending){
+  for(const budget of [100000,1000000]){
+    const promise=engineAnalyzeMoves(moves,budget,kind);
+    if(onPending) onPending();
+    const r=await promise;
+    if(r.interrupted) return null;
+    const search=Analysis.parseSearch(r.lines||[]);
+    const cands=search.candidates&&search.candidates.length?search.candidates:
+      (search.bestMove?[{move:search.bestMove,eval:search.bestEval}]:[]);
+    if(Analysis.chooseExtensionCandidate(cands,remaining,winnerMover))
+      return {candidates:cands};
+  }
+  return {candidates:[]}; // no move keeps the mate: extension stops
+}
 async function extendRealtimePv(){
   if(!rt||rt.extending||rtPaused) return;
   const key=rt.key, base=rt.movesLen;
@@ -585,7 +601,7 @@ async function extendRealtimePv(){
   try{
     const extended=await Analysis.extendPv({
       pv:rt.pv.slice(),
-      maxPlies:Math.max((rt.eval.plies||0)+2,rt.pv.length+30),
+      matePlies:rt.eval.plies,mateKind:rt.eval.kind,
       isWin:p=>pvEndsInWin(base,p),
       searchBest:async cur=>{
         // Cancelling the main search reloads the worker; a search posted
@@ -598,17 +614,18 @@ async function extendRealtimePv(){
         if(!rt||rt.key!==key||rtPaused) return null;
         rt.pv=cur; draw(); syncRealtimeUI();
         const moves=state.moves.slice(0,base).concat(cur);
-        const promise=engineAnalyzeMoves(moves,100000,'realtime');
-        if(pending){ pending.rtKey=key; pending.rtPvIdx=1; pending.rtExtend=true; } // extension search: its progress must not overwrite the displayed PV/eval
-        const r=await promise;
-        if(r.interrupted||!rt||rt.key!==key) return null;
-        return Analysis.parseSearch(r.lines||[]).bestMove;
+        const winnerMover=(rt.eval.kind==='mate')===(cur.length%2===0);
+        const r=await extensionCandidates(moves,rt.eval.plies-cur.length,
+          winnerMover,'realtime',()=>{
+            if(pending){ pending.rtKey=key; pending.rtPvIdx=1; pending.rtExtend=true; } });
+        if(!r||!rt||rt.key!==key) return null;
+        return r;
       }});
     if(!rt||rt.key!==key) return;
     rt.pv=extended; rt.eval=tightenedEval(rt.eval,extended,base); rt.extendedSig=(pvEndsInWin(base,extended)||!rtPaused)?sig:null;
     rt.extendNote=pvEndsInWin(base,extended)?
       '読み筋を最後まで調べた（'+extended.length+'手）':
-      '読み筋の続きを調べ切れなかった（'+extended.length+'手まで）';
+      '読み筋は'+extended.length+'手まで（続きを調べ切れなかった）';
   } finally {
     if(rt&&rt.key===key){ rt.extending=false; draw(); syncRealtimeUI(); }
   }
@@ -1007,19 +1024,19 @@ async function maybeExtendPv(base,pv,evalObj){
   analyzing=true;
   try{
     const extended=await Analysis.extendPv({
-      pv, maxPlies:Math.max(evalObj.plies+2,pv.length+30),
+      pv, matePlies:evalObj.plies, mateKind:evalObj.kind,
       isWin:p=>pvEndsInWin(base,p),
       searchBest:async cur=>{
         $('anaProgress').textContent='読み筋の続きを調べている（'+cur.length+'手目まで）…';
         const moves=state.moves.slice(0,base).concat(cur);
-        const r=await engineAnalyzeMoves(moves,100000);
-        if(r.interrupted) return null;
-        return Analysis.parseSearch(r.lines||[]).bestMove;
+        const winnerMover=(evalObj.kind==='mate')===(cur.length%2===0);
+        return extensionCandidates(moves,evalObj.plies-cur.length,
+          winnerMover);
       }});
     pvExtendCache.set(key,extended);
     $('anaProgress').textContent=pvEndsInWin(base,extended)?
       '読み筋を最後まで調べた（'+extended.length+'手）。':
-      '読み筋の続きを調べ切れなかった（'+extended.length+'手まで）。';
+      '読み筋は'+extended.length+'手まで（続きを調べ切れなかった）。';
     return extended;
   } finally { analyzing=false; }
 }

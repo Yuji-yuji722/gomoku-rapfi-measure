@@ -51,14 +51,14 @@
   function overlayStones(pv, moves, cap) {
     const occupied = new Set((moves || []).map(m => m.x + ',' + m.y));
     const out = [];
-    for (const m of pv || []) {
-      if (out.length >= (cap == null ? PV_CAP : cap)) break;
+    (pv || []).forEach((m, i) => {
+      if (i >= (cap == null ? PV_CAP : cap)) return;
       const k = m.x + ',' + m.y;
-      if (occupied.has(k)) continue;
+      if (occupied.has(k)) return; // number stays i+1: board = text PV
       occupied.add(k);
-      out.push({ x: m.x, y: m.y, number: out.length + 1,
-        black: ((moves ? moves.length : 0) + out.length) % 2 === 0 });
-    }
+      out.push({ x: m.x, y: m.y, number: i + 1,
+        black: ((moves ? moves.length : 0) + i) % 2 === 0 });
+    });
     return out;
   }
   // Scope: human vs human, normal play phase, latest position, no quiz /

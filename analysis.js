@@ -147,7 +147,7 @@
   // displayed mate number must not exceed N.
   function tightenMate(ev,pv,endsInWin){
     if(!ev||(ev.kind!=='mate'&&ev.kind!=='mated')) return ev;
-    if(!endsInWin||!pv||!pv.length||pv.length>=ev.plies) return ev;
+    if(!endsInWin||!pv||!pv.length) return ev;
     return {kind:ev.kind,plies:pv.length,
       text:(ev.kind==='mate'?'+M':'-M')+pv.length};
   }
@@ -196,20 +196,48 @@
         typeof e[0]==='string'&&e[1]&&e[1].search));
     }catch(e){ return new Map(); }
   }
-  // Extend a truncated PV until isWin(pv) or maxPlies; searchBest(pv)
-  // returns the next move (or null to stop). Pure except for searchBest.
+  // Choose an extension move that keeps the proven mate: the winner must
+  // keep a mate within the remaining plies, the loser may delay but not
+  // beyond them. Candidates are MultiPV entries, eval from mover side.
+  // Returns null when no candidate keeps the mate (extension must stop
+  // honestly instead of wandering past the mate length).
+  function chooseExtensionCandidate(candidates,remaining,winnerMover){
+    const ok=(candidates||[]).filter(c=>c&&c.move&&c.eval&&
+      c.eval.kind===(winnerMover?'mate':'mated')&&c.eval.plies<=remaining);
+    if(!ok.length) return null;
+    ok.sort((a,b)=>winnerMover?a.eval.plies-b.eval.plies
+                               :b.eval.plies-a.eval.plies);
+    return ok[0];
+  }
+  // Trim moves after the five completion (first winning prefix wins).
+  function trimToWin(pv,isWin){
+    pv=(pv||[]).slice();
+    for(let n=1;n<=pv.length;n++) if(isWin(pv.slice(0,n))) return pv.slice(0,n);
+    return pv;
+  }
+  // Extend a truncated PV until isWin(pv), the mate length, or maxPlies.
+  // searchBest(pv) returns a move, or {candidates} to enforce the mate.
   async function extendPv(o){
-    const pv=(o.pv||[]).slice();
-    const max=o.maxPlies||80;
+    let pv=trimToWin(o.pv||[],o.isWin);
+    const max=o.matePlies||o.maxPlies||80;
     while(pv.length<max&&!o.isWin(pv)){
-      const next=await o.searchBest(pv.slice());
-      if(!next) break;
+      const r=await o.searchBest(pv.slice());
+      if(!r) break;
+      let next=r;
+      if(r.candidates){
+        const winnerMover=(o.mateKind==='mate')===(pv.length%2===0);
+        const chosen=chooseExtensionCandidate(r.candidates,
+          max-pv.length,winnerMover);
+        if(!chosen) break; // cannot keep mate: stop, do not wander
+        next=chosen.move;
+      }
+      if(!next||next.x==null) break;
       if(pv.some(m=>m.x===next.x&&m.y===next.y)) break; // occupied guard
       pv.push(next);
     }
-    return pv;
+    return trimToWin(pv,o.isWin);
   }
-  const api={parseEvalToken,score,negate,statusOf,parseSearch,gradeMove,positionKey,extendPv,tightenMate,
+  const api={parseEvalToken,score,negate,statusOf,parseSearch,gradeMove,positionKey,extendPv,tightenMate,chooseExtensionCandidate,trimToWin,
     BOUNDARIES,ENGINE_VERSION,evalText,mergeResearched,serializeCache,deserializeCache,
     CACHE_MAX_ENTRIES,CACHE_MAX_CHARS};
   if(typeof module!=='undefined'&&module.exports) module.exports=api; else root.Analysis=api;
