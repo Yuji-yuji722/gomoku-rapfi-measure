@@ -1,7 +1,8 @@
 // Play UI. GPL-3.0-or-later.
 'use strict';
 const $=id=>document.getElementById(id);
-const CHOICE_NODES=100000; // swap2 colour choice: 100k
+// swap2 opening placement/choice uses openingBudget() (same purpose
+// as taraguchi opening decisions; no separate hidden fixed budget).
 // 4/9: play budget freely changeable anytime (incl. mid-game), default 2M,
 // persisted; a change during AI thinking applies from the next AI move.
 function playBudget(){
@@ -282,7 +283,7 @@ async function maybeAI(){
   const place=Game.actorToPlace(state), choose=Game.actorToChoose(state);
   if(isAIActor(place)||(state.mode==='aivai'&&place)){
     const nodes=state.mode==='aivai'?colorBudget(Game.turnColor(state)):
-      (state.phase==='play')?playBudget():CHOICE_NODES;
+      (state.phase==='play')?playBudget():openingBudget();
     const r=await engineSearch(nodes);
     const m=/(\d+),(\d+)/.exec(r.move||'');
     const mv=m?{x:+m[1],y:+m[2]}:firstLegal();
@@ -308,7 +309,7 @@ async function maybeAI(){
     // Evaluate position for side to move (white). Choose colour by eval; add2 if balanced (choice1).
     // aivai: chooser's provisional colour budget (A=black side, B=white side).
     const r=await engineSearch(state.mode==='aivai'?
-      colorBudget(choose==='A'?Rules.BLACK:Rules.WHITE):CHOICE_NODES);
+      colorBudget(choose==='A'?Rules.BLACK:Rules.WHITE):openingBudget());
     const ev=parseEval(r.evalLine); // positive = white (side to move) is better
     let choice;
     if(state.phase==='swapChoice1'&&Math.abs(ev)<=150) choice='add2';
@@ -684,7 +685,9 @@ function noteRtCarry(){
     // preserve the shorter bound.
     pvFirst:rtMateState().state==='consistent'&&rt.pv.length?rt.pv[0]:null};
 }
-function rtBudgetValue(){ return ($('rtBudget')&&$('rtBudget').value)||'500000'; }
+function rtBudgetValue(){ if($('rtUnlimited')&&$('rtUnlimited').checked) return 'unlimited';
+  const v=Math.floor(+($('rtBudget')&&$('rtBudget').value));
+  return String((isFinite(v)&&v>=1000)?v:500000); }
 function rtDisplayMode(){
   return Realtime.normalizeDisplayMode($('rtDisplay')&&$('rtDisplay').value);
 }
@@ -1159,13 +1162,17 @@ if($('rtToggle')) $('rtToggle').onclick=()=>{
     :'リアルタイム分析を切った';
   render();
 };
-if($('rtBudget')) $('rtBudget').onchange=()=>{
+function rtBudgetChanged(){
+  if($('rtBudget')&&!Realtime.isUnlimited(rtBudgetValue()))
+    $('rtBudget').value=Realtime.budgetNodes(rtBudgetValue());
   try{ localStorage.setItem('gomoku-rt-budget',rtBudgetValue()); }catch(e){}
   statusMsg='リアルタイム分析の探索局面数を'+
     (Realtime.isUnlimited(rtBudgetValue())?'制限なしにした。手が進むか一時停止するまで調べ続ける'
       :(Realtime.budgetNodes(rtBudgetValue())/10000)+'万局面にした');
   render(); // key change restarts analysis at the new budget
-};
+}
+if($('rtBudget')) $('rtBudget').onchange=rtBudgetChanged;
+if($('rtUnlimited')) $('rtUnlimited').onchange=rtBudgetChanged;
 if($('rtDisplay')) $('rtDisplay').onchange=()=>{
   try{ localStorage.setItem('gomoku-rt-display',rtDisplayMode()); }catch(e){}
   statusMsg='リアルタイム分析の表示を'+
@@ -1388,7 +1395,7 @@ function candidateLine(entry,base){
 async function researchCandidates(prefixLen,budget){
   const entry=anaCache.get(anaKey(prefixLen,budget));
   if(!entry) return;
-  const perBudget=Math.min(budget,2000000); // equal budget per candidate, capped
+  const perBudget=budget; // same 解析局面数 per candidate, no hidden cap
   const targets=entry.search.candidates.slice(0,5).map(c=>c.move);
   if(prefixLen<state.moves.length){ const am=state.moves[prefixLen];
     if(!targets.some(m=>m.x===am.x&&m.y===am.y)) targets.push(am); }
@@ -2004,8 +2011,8 @@ if($('savedImport')) $('savedImport').onclick=()=>{
   aivaiAuto=false; aivaiStep=false; // restored aivai game stays paused
   try{ rtOn=localStorage.getItem('gomoku-rt-on')==='1';
     const rb=localStorage.getItem('gomoku-rt-budget');
-    if(rb&&$('rtBudget')&&['100000','500000','2000000','unlimited'].includes(rb))
-      $('rtBudget').value=rb;
+    if(rb==='unlimited'){ if($('rtUnlimited')) $('rtUnlimited').checked=true; }
+    else if(rb&&isFinite(+rb)&&+rb>=1000&&$('rtBudget')) $('rtBudget').value=rb;
     const rd=localStorage.getItem('gomoku-rt-display');
     if(rd&&$('rtDisplay')&&Realtime.DISPLAY_MODES.includes(rd))
       $('rtDisplay').value=rd; }catch(e){}
