@@ -2030,10 +2030,10 @@ if($('savedImport')) $('savedImport').onclick=()=>{
       if(!inp.parentNode||!inp.parentNode.insertBefore) return;
       var wrap=document.createElement('span'); wrap.className='stepper';
       var minus=document.createElement('button'); minus.type='button';
-      minus.className='stepBtn minus'; minus.textContent='−';
+      minus.className='stepBtn minus'; minus.innerHTML='<span class="glyph">−</span>';
       minus.setAttribute('aria-label','減らす');
       var plus=document.createElement('button'); plus.type='button';
-      plus.className='stepBtn plus'; plus.textContent='＋';
+      plus.className='stepBtn plus'; plus.innerHTML='<span class="glyph">＋</span>';
       plus.setAttribute('aria-label','増やす');
       inp.parentNode.insertBefore(wrap,inp);
       wrap.appendChild(minus); wrap.appendChild(inp); wrap.appendChild(plus);
