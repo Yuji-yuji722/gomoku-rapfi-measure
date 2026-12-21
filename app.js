@@ -814,7 +814,25 @@ function loadAnaCache(){ try{ anaCache=Analysis.deserializeCache(
   localStorage.getItem(ANA_STORE_KEY)); }catch(e){ anaCache=new Map(); } }
 function clearAnaCache(){ anaCache=new Map();
   try{ localStorage.removeItem(ANA_STORE_KEY); }catch(e){} }
-const WHOLE_BUDGET=500000;
+// 5: analysis budget is freely settable (numeric, persisted, default
+// 50万, min 1000, no upper cap). Used for both whole-kifu and
+// single-position analysis; saved-analysis keys include the budget.
+function anaBudgetValue(){ const el=$('anaBudget');
+  const v=el?Math.floor(+el.value):NaN;
+  return (isFinite(v)&&v>=1000)?v:500000; }
+function fmtBudget(v){ return v%10000===0?(v/10000)+'万':v.toLocaleString('en-US'); }
+function updateAnaBudgetLabel(){ const b=$('anaAll');
+  if(b) b.textContent='最初から（'+fmtBudget(anaBudgetValue())+'/手）'; }
+(function initAnaBudget(){ const el=$('anaBudget'); if(!el) return;
+  try{ const saved=+localStorage.getItem('gomoku-ana-budget');
+    if(isFinite(saved)&&saved>=1000) el.value=String(Math.floor(saved)); }catch(e){}
+  if(!el.value) el.value='500000';
+  updateAnaBudgetLabel();
+  el.oninput=updateAnaBudgetLabel;
+  el.onchange=()=>{ el.value=String(anaBudgetValue());
+    try{ localStorage.setItem('gomoku-ana-budget',el.value); }catch(e){}
+    updateAnaBudgetLabel(); renderAnalysis(); };
+})();
 function anaKey(prefixLen,budget){ return Analysis.positionKey(state.rule,state.moves,prefixLen,budget); }
 function engineAnalyze(prefixLen,budget){ return engineAnalyzeMoves(state.moves.slice(0,prefixLen),budget); }
 function engineAnalyzeMoves(moves,budget,kind,rule){
@@ -862,8 +880,7 @@ function candidateLine(entry,base){
     (c.depth!=null?'（深さ'+c.depth+'）':'');
   if(entry.researched&&entry.researched.results.length){
     const merged=Analysis.mergeResearched(s.candidates,entry.researched.results);
-    return '他の候補（再探索：各'+(entry.researched.perBudget/10000)+
-      '万局面）：'+merged.map(fmt).join('、');
+    return '他の候補（再探索：各'+fmtBudget(entry.researched.perBudget)+'局面）：'+merged.map(fmt).join('、');
   }
   return '他の候補（評価は目安。候補ごとに探索の深さが異なる）：'+
     s.candidates.map(fmt).join('、');
@@ -898,7 +915,7 @@ function renderAnalysis(){
   let shown=0, followBtn=null;
   for(let r=0;r*2<state.moves.length;r++){
     const idx=[r*2,r*2+1].filter(i=>i<state.moves.length);
-    const grades=idx.map(i=>Game.isOpeningMove(state,i)?null:moveGrade(i,WHOLE_BUDGET));
+    const grades=idx.map(i=>Game.isOpeningMove(state,i)?null:moveGrade(i,anaBudgetValue()));
     if(kifuFilterMistakes&&!grades.some(isMistake)) continue;
     shown++;
     const row=document.createElement('div'); row.className='kifuRow';
@@ -917,9 +934,15 @@ function renderAnalysis(){
       b.className='moveBtn'+(opening?' opening':'')+
         (!opening&&g&&GRADE_CLASS[g.grade]?' '+GRADE_CLASS[g.grade]:'')+
         (anaSelected===i?' selected':'');
-      b.onclick=()=>{ anaSelected=i; viewUpTo=i+1; replay=null;
+      b.onclick=()=>{ const pageY=(typeof window!=='undefined'&&window.scrollY)||0;
+        anaSelected=i; viewUpTo=i+1; replay=null;
         $('replayCtl').style.display='none'; render();
-        if(!kifuFullscreen) scrollBoardIntoView(); };
+        // 9.1: never move the page on a kifu click (board is sticky /
+        // beside the panel; fullscreen has no page scroll). Rebuilding
+        // the list drops the focused button, which can make the browser
+        // jump -- restore the exact position.
+        if(typeof window!=='undefined'&&window.scrollTo&&window.scrollY!==pageY)
+          window.scrollTo(0,pageY); };
       row.appendChild(b);
       if(anaSelected===i||anaSelected==null) followBtn=b;
     });
@@ -948,7 +971,7 @@ function renderAnalysis(){
       '：公式開局の手。分析の対象外。';
     return;
   }
-  const g=moveGrade(i,WHOLE_BUDGET)||moveGrade(i,+$('anaBudget').value);
+  const g=moveGrade(i,anaBudgetValue());
   if(!g){ det.textContent=(i+1)+'手目 '+(i%2===0?'黒':'白')+' '+Rules.coordName(m.x,m.y)+
     '：未分析。「最初から」または「この手のみ」を実行する。'; return; }
   const s=g.before.search;
@@ -1068,14 +1091,15 @@ async function runWholeAnalysis(){
   if(!workerReady){ $('anaProgress').textContent='エンジン再読み込み中。準備ができたら自動で再開する…';
     const iv=setInterval(()=>{ if(workerReady){clearInterval(iv);runWholeAnalysis();} },300); return; }
   analyzing=true; anaStopFlag=false;
+  const budget=anaBudgetValue(); // fixed for this run even if edited midway
   $('anaStop').style.display=''; $('anaResume').style.display='none';
   const startPos=state.opening==='taraguchi'?Math.min(6,state.moves.length):0;
   const total=state.moves.length+1-startPos; let done=0;
   for(let i=startPos;i<state.moves.length+1;i++){
     if(anaStopFlag) break;
-    if(anaCache.has(anaKey(i,WHOLE_BUDGET))){ done++; continue; }
+    if(anaCache.has(anaKey(i,budget))){ done++; continue; }
     $('anaProgress').textContent='分析中：'+(done+1)+'局面目／全'+total+'局面（完了 '+done+'）';
-    const entry=await analyzePosition(i,WHOLE_BUDGET);
+    const entry=await analyzePosition(i,budget);
     if(!entry) break; // interrupted
     done++; renderAnalysis();
   }
@@ -1103,12 +1127,12 @@ $('anaStop').onclick=()=>{
 };
 $('anaPosition').onclick=async()=>{
   if(analyzing||pending||!workerReady) return;
-  const budget=+$('anaBudget').value;
+  const budget=anaBudgetValue();
   const i=anaSelected==null?state.moves.length:anaSelected;
   if(Game.isOpeningMove(state,i)){
     $('anaProgress').textContent='公式開局の手は分析の対象外。'; return; }
   analyzing=true; $('anaStop').style.display='';
-  $('anaProgress').textContent='分析中（'+(budget/10000)+'万局面）…';
+  $('anaProgress').textContent='分析中（'+fmtBudget(budget)+'局面）…';
   // need before/after for grading a move; for current position just before
   await analyzePosition(i,budget);
   if(i<state.moves.length&&!anaStopFlag) await analyzePosition(i+1,budget);
@@ -1142,12 +1166,12 @@ function isHumanMove(i){
   const player=i%2===0?state.blackPlayer:state.whitePlayer;
   return player==='A';
 }
-// Store this game's analysis (50万/手) for weakness aggregation.
+// Store this game's analysis (at the set budget) for weakness aggregation.
 function recordAnalysedGame(){
   if(typeof Learning==='undefined'||!state||state.practice) return;
   const graded=[];
   for(let i=0;i<state.moves.length;i++){
-    const g=moveGrade(i,WHOLE_BUDGET);
+    const g=moveGrade(i,anaBudgetValue());
     if(g) graded.push([i,g]);
   }
   if(!graded.length) return;
@@ -1212,10 +1236,9 @@ function restoreOriginal(){
   save(); render(); maybeAI();
 }
 function savePositionAt(prefix){
-  const entry=anaCache.get(anaKey(prefix,WHOLE_BUDGET))||
-    anaCache.get(anaKey(prefix,+$('anaBudget').value));
+  const entry=anaCache.get(anaKey(prefix,anaBudgetValue()));
   const g=prefix<state.moves.length?
-    (moveGrade(prefix,WHOLE_BUDGET)||moveGrade(prefix,+$('anaBudget').value)):null;
+    moveGrade(prefix,anaBudgetValue()):null;
   const memo=($('learnMemo')&&$('learnMemo').value||'').trim();
   const label=memo||(prefix<state.moves.length?
     (prefix+1)+'手目の前'+(g?'（'+g.grade+'）':''):
@@ -1250,7 +1273,7 @@ async function prepareQuiz(){
   if(p.bestMove||!workerReady) { render(); return; }
   quiz.preparing=true; render();
   analyzing=true;
-  const budget=+$('anaBudget').value;
+  const budget=anaBudgetValue();
   const r=await engineAnalyzeMoves(p.moves,budget,'analyze',p.rule);
   analyzing=false;
   if(!quiz) return;
@@ -1283,7 +1306,7 @@ async function answerQuiz(x,y){
   if(!tapEval&&!(p.bestMove.x===x&&p.bestMove.y===y)){
     if(!workerReady){ statusMsg='エンジン再読み込み中。準備ができてから答える'; render(); return; }
     analyzing=true; statusMsg='答えを調べている…'; render();
-    const budget=+$('anaBudget').value;
+    const budget=anaBudgetValue();
     const r=await engineAnalyzeMoves(p.moves.concat([tap]),budget,'analyze',p.rule);
     analyzing=false;
     if(!quiz) return;
@@ -1307,7 +1330,7 @@ function quizProblemsFromAll(){
   const out=[];
   for(let i=0;i<state.moves.length;i++){
     if(!isHumanMove(i)) continue;
-    const g=moveGrade(i,WHOLE_BUDGET)||moveGrade(i,+$('anaBudget').value);
+    const g=moveGrade(i,anaBudgetValue());
     if(g&&Learning.isMistakeGrade(g.grade))
       out.push({rule:state.rule,moves:state.moves.slice(0,i),
         actualMove:state.moves[i],bestMove:g.before.search.bestMove,
@@ -1326,7 +1349,7 @@ function renderLearning(){
   const agg=Learning.aggregateWeakness(learnGames);
   const lines=[];
   if(!agg.moveCount){
-    lines.push('弱点の集計：分析した自分の手がまだない。「最初から（50万/手）」で分析すると、ここに集計が出る。');
+    lines.push('弱点の集計：分析した自分の手がまだない。「最初から」で分析すると、ここに集計が出る。');
   } else {
     const gc=agg.gradeCounts;
     lines.push('弱点の集計（分析済み'+agg.gameCount+'対局、自分の手'+agg.moveCount+'手）');
