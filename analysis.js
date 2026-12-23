@@ -360,8 +360,22 @@
   // candidate (dead end), backtrack to the previous ply and try its
   // next candidate. Only interruption (null), exhausting every
   // alternative, or the board-size cap stops the extension.
+  // Reconstruction mode (o.reconstruct, 2026-12-23): the bound
+  // o.matePlies was proven for THIS position and a longer winning
+  // line is already known, so the goal is a line within the bound.
+  // Passing the bound without five is a dead end: backtrack and try
+  // another candidate at an earlier ply. (Normal extension must NOT
+  // do this: its bound may belong to another line, and rejecting by
+  // bound abandoned proven mates, traced 2026-12-21.) If every
+  // alternative is exhausted -- e.g. the bound itself was wrong --
+  // no winning line is returned and the caller shows the known
+  // longer line honestly. Candidate bounds are loose, so candidates
+  // claiming more than the remaining plies are still tried (after
+  // fitting ones); only the actual line length is capped.
   async function extendPv(o){
-    const max=o.maxPlies||225;
+    const reconstruct=!!o.reconstruct&&o.matePlies!=null;
+    const max=reconstruct?Math.min(o.maxPlies||225,o.matePlies)
+      :(o.maxPlies||225);
     let pv=trimToWin(o.pv||[],o.isWin);
     if(o.isWin(pv)) return pv;
     const frames=[]; // {before, candidates, idx}
@@ -396,8 +410,17 @@
       return false;
     }
     for(let iter=0;iter<600;iter++){
-      if(o.isWin(pv)) return trimToWin(pv,o.isWin);
-      if(pv.length>=max){ if(!backtrack()) break; continue; }
+      if(o.isWin(pv)&&(!reconstruct||pv.length<=max))
+        return trimToWin(pv,o.isWin);
+      if(pv.length>=max){ dead.add(sig(pv));
+        if(!backtrack()) break; continue; }
+      if(reconstruct){
+        // Five can only be completed on the winner's move: with the
+        // defender to move, at least 2 plies must remain.
+        const winnerMover=(o.mateKind==='mate')===(pv.length%2===0);
+        if(max-pv.length<(winnerMover?1:2)){ dead.add(sig(pv));
+          if(!backtrack()) break; continue; }
+      }
       const r=await o.searchBest(pv.slice());
       if(!r) break; // interrupted (pause / move / toggle)
       let cands;

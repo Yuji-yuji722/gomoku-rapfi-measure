@@ -833,16 +833,35 @@ function cancelRealtimeSearch(){
 // honestly and resumes the main search to re-verify the mate.
 const EXT_BUDGETS=[100000,500000,2000000];
 let extDeadlineMs=45000; // overall extension budget (test-adjustable)
-async function extensionCandidates(moves,remaining,winnerMover,kind,onPending,deadline,onBudget){
+async function extensionCandidates(moves,remaining,winnerMover,kind,onPending,deadline,onBudget,opts){
+  // Reconstruction (opts.reconstruct): the goal is a line within the
+  // proven bound, so a loose candidate (bound past the plies left)
+  // must not settle the ply at a small budget or from an old cache
+  // entry -- escalate until a candidate that fits is visible, or
+  // the budget cap is reached. Loose candidates are still returned
+  // at the cap so extendPv can try them and backtrack; they are
+  // never rejected outright. Normal extension keeps the old rule:
+  // any mate candidate is enough (bound rejection abandoned proven
+  // mates, traced 2026-12-21).
+  const reconstruct=!!(opts&&opts.reconstruct);
+  const mateCands=cands=>Analysis.sortedExtensionCandidates(
+    cands,remaining,winnerMover);
+  const fits=cands=>mateCands(cands).some(c=>c.eval.plies<=remaining);
+  let loose=null, cachedBudget=0;
   const cached=cachedSearchResult(moves,0);
   if(cached){
     const cands=cached.search.candidates&&cached.search.candidates.length?
       cached.search.candidates:
       (cached.search.bestMove?[{move:cached.search.bestMove,eval:cached.search.bestEval}]:[]);
-    if(Analysis.sortedExtensionCandidates(cands,remaining,winnerMover).length)
-      return {candidates:cands};
+    if(mateCands(cands).length){
+      if(!reconstruct||fits(cands)||
+         (cached.budget||0)>=EXT_BUDGETS[EXT_BUDGETS.length-1])
+        return {candidates:cands};
+      loose=cands; cachedBudget=cached.budget||0;
+    }
   }
   for(const budget of EXT_BUDGETS){
+    if(reconstruct&&budget<=cachedBudget) continue;
     const left=deadline?deadline-Date.now():null;
     if(left!=null&&left<=0) return {candidates:[],timeout:true};
     if(onBudget) onBudget(budget);
@@ -858,10 +877,14 @@ async function extensionCandidates(moves,remaining,winnerMover,kind,onPending,de
     // Any mate candidate is enough to proceed (bound-based rejection
     // abandoned proven mates); escalate only when the search cannot
     // prove the mate at all. extendPv backtracks over candidates.
-    if(Analysis.sortedExtensionCandidates(cands,remaining,winnerMover).length)
-      return {candidates:cands};
+    // Reconstruction additionally escalates while no candidate fits
+    // the plies left, then still returns the loose candidates.
+    if(mateCands(cands).length){
+      if(!reconstruct||fits(cands)) return {candidates:cands};
+      loose=cands;
+    }
   }
-  return {candidates:[]}; // no move keeps the mate: extension stops
+  return {candidates:loose||[]}; // no move keeps the mate: extension stops
 }
 function rtMateSig(){
   const ev=effectiveRtEval();
@@ -889,10 +912,13 @@ async function extendRealtimePv(){
   rt.extending=true;
   const extStart=Date.now(), deadline=extStart+extDeadlineMs;
   let extTimedOut=false, extBudget=EXT_BUDGETS[0];
+  let extReconstruct=false, extCurLen=0;
   const progressNote=()=>{
     if(!rt||rt.key!==key||!rt.extending) return;
     const sec=Math.round((Date.now()-extStart)/1000);
-    rt.extendNote='読み筋の続きを調べている（'+rt.pv.length+'手目まで、'+
+    rt.extendNote=(extReconstruct?'最速の読み筋を調べ直している（'+
+        extCurLen+'手目まで、':'読み筋の続きを調べている（'+
+        rt.pv.length+'手目まで、')+
       sec+'秒、探索'+(extBudget/10000)+'万局面'+
       (rt.extendNodes!=null?'、'+rt.extendNodes.toLocaleString()+'局面まで調べた':'')+'）…';
     syncRealtimeUI();
@@ -900,9 +926,11 @@ async function extendRealtimePv(){
   progressNote();
   const extTimer=setInterval(progressNote,500);
   draw(); syncRealtimeUI();
-  const runExtend=(startPv,showProgress)=>Analysis.extendPv({
+  const runExtend=(startPv,showProgress,reconstruct)=>{
+    extReconstruct=!!reconstruct; extCurLen=startPv.length;
+    return Analysis.extendPv({
       pv:startPv.slice(),
-      matePlies:bound,mateKind:ev.kind,
+      matePlies:bound,mateKind:ev.kind,reconstruct:!!reconstruct,
       isWin:p=>pvEndsInWin(base,p),
       searchBest:async cur=>{
         // Cancelling the main search reloads the worker; a search posted
@@ -915,24 +943,26 @@ async function extendRealtimePv(){
         }
         if(!rt||rt.key!==key||rtPaused) return null;
         if(showProgress){ rt.pv=cur; draw(); }
-        progressNote();
+        extCurLen=cur.length; progressNote();
         const moves=state.moves.slice(0,base).concat(cur);
         const winnerMover=(ev.kind==='mate')===(cur.length%2===0);
         const r=await extensionCandidates(moves,bound-cur.length,
           winnerMover,'realtime',()=>{
             if(pending){ pending.rtKey=key; pending.rtPvIdx=1; pending.rtExtend=true; } },
-          deadline,b=>{ extBudget=b; rt.extendNodes=null; progressNote(); });
+          deadline,b=>{ extBudget=b; rt.extendNodes=null; progressNote(); },
+          {reconstruct:!!reconstruct});
         if(r&&r.timeout){ extTimedOut=true; return null; }
         if(!r||!rt||rt.key!==key) return null;
         return r;
-      }});
+      }}); };
   try{
     let extended=winNow?rt.pv.slice():await runExtend(rt.pv,true);
     if(!rt||rt.key!==key) return;
     if(pvEndsInWin(base,extended)&&extended.length>bound){
-      // Shown line is not fastest: build one from scratch, fastest
-      // candidates first, aiming to finish within the bound.
-      const faster=await runExtend([],false);
+      // Shown line is not fastest: reconstruct from scratch within
+      // the proven bound, backtracking past the bound instead of
+      // accepting the first longer line found.
+      const faster=await runExtend([],false,true);
       if(!rt||rt.key!==key) return;
       if(pvEndsInWin(base,faster)&&faster.length<extended.length)
         extended=faster;
@@ -951,8 +981,14 @@ async function extendRealtimePv(){
       extTimedOut?
         '読み筋は'+extended.length+'手まで（続き調べは'+sec+'秒で打ち切り。分析を再開して詰みを確かめ直す）':
         '読み筋は'+extended.length+'手まで（続きを調べ切れなかった）';
-    if(extTimedOut&&!pvEndsInWin(base,extended)){
+    if(extTimedOut&&(!pvEndsInWin(base,extended)||
+       extended.length>bound)){
+      // Timed out (including reconstruction): do not mark this line
+      // as settled, or reconstruction would never be retried.
+      // Cooldown at entry prevents a silent loop; main search
+      // resumes to re-verify / tighten the mate meanwhile.
       rt.extendFailedSig=sig; rt.extendFailedAt=Date.now();
+      rt.extendedSig=null;
       rt.done=false; // resume main search: re-verify the mate claim
     }
   } finally {
@@ -1651,24 +1687,35 @@ async function maybeExtendPv(base,pv,evalObj){
   const extStart=Date.now(), deadline=extStart+extDeadlineMs;
   let extTimedOut=false;
   try{
-    const runExtend=startPv=>Analysis.extendPv({
+    const runExtend=(startPv,reconstruct)=>Analysis.extendPv({
       pv:startPv, matePlies:evalObj.plies, mateKind:evalObj.kind,
+      reconstruct:!!reconstruct,
       isWin:p=>pvEndsInWin(base,p),
       searchBest:async cur=>{
-        $('anaProgress').textContent='読み筋の続きを調べている（'+cur.length+
-          '手目まで、'+Math.round((Date.now()-extStart)/1000)+'秒）…';
+        $('anaProgress').textContent=(reconstruct?
+          '最速の読み筋を調べ直している（':'読み筋の続きを調べている（')+
+          cur.length+'手目まで、'+
+          Math.round((Date.now()-extStart)/1000)+'秒）…';
         const moves=state.moves.slice(0,base).concat(cur);
         const winnerMover=(evalObj.kind==='mate')===(cur.length%2===0);
         const r=await extensionCandidates(moves,evalObj.plies-cur.length,
-          winnerMover,null,null,deadline);
+          winnerMover,null,null,deadline,null,{reconstruct:!!reconstruct});
         if(r&&r.timeout){ extTimedOut=true; return null; }
         return r;
       }});
     let extended=mate.state==='bound-shorter-than-line'?
-      await runExtend([]):await runExtend(pv);
+      await runExtend([],true):await runExtend(pv);
+    // Reconstruction exhausted/timeout returns no winning line:
+    // fall back to the known longer line, shown honestly as not
+    // fastest, instead of replaying a partial line.
+    if(!pvEndsInWin(base,extended)&&pvEndsInWin(base,pv)) extended=pv;
     if(pvEndsInWin(base,extended)&&extended.length>evalObj.plies&&
        pvEndsInWin(base,pv)&&pv.length<extended.length) extended=pv;
-    if(!extTimedOut) pvExtendCache.set(key,extended);
+    // Cache only a line that reaches five within the bound; caching
+    // a failed reconstruction would block every later retry even
+    // after more computation has been recorded.
+    if(!extTimedOut&&pvEndsInWin(base,extended)&&
+       extended.length<=evalObj.plies) pvExtendCache.set(key,extended);
     $('anaProgress').textContent=pvEndsInWin(base,extended)?
       (extended.length>evalObj.plies?
         '最速の読み筋は再構成できなかった（勝ちは'+evalObj.plies+
