@@ -1,7 +1,7 @@
 // Rapfi WASM worker for play and analysis. GPL-3.0-or-later.
 importScripts('rapfi-single-simd128.js');
 let mod=null, lines=[], curId=null, ttReady=false, queued=[];
-let lastProgressAt=0, pendingProgress={};
+let lastProgressAt=0, pendingProgress={}, curPvIdx=-1;
 // TT dump/load via FS_createDevice char device (FS.readFile not
 // exported by the glue; verified in Node: 500k search dump 2.2MB,
 // load restores). Searches queue until load decision arrives.
@@ -13,7 +13,19 @@ async function init(){
       // lines/s; posting each one woke the main thread ~800x/s.
       // Progress display updates at most every 100ms anyway, so
       // post at that rate, keeping the latest line of each kind.
-      if(/^INFO (PV|BESTLINE|DEPTH|EVAL|TOTALNODES) /.test(s)){
+      // Only the best-line block (PV 0) is forwarded. Candidate
+      // blocks (PV 1+) carry their own EVAL/BESTLINE: forwarding
+      // them under throttling dropped the "INFO PV 1" header while
+      // a later "INFO EVAL -M8" from that candidate was posted, so
+      // the app adopted a worse candidate's mate bound as the
+      // position's bound (photo position 2026-12-24: true bound
+      // -M24 via j7, candidates j4/j9 -M8; display stuck at -M8
+      // and reconstruction within 8 plies could never succeed).
+      const pvHead=/^INFO PV (\d+)$/.exec(s);
+      if(pvHead) curPvIdx=+pvHead[1];
+      else if(s==='INFO PV DONE') curPvIdx=-1;
+      else if(curPvIdx===0&&
+          /^INFO (BESTLINE|DEPTH|EVAL|TOTALNODES) /.test(s)){
         const now=performance.now();
         if(now-lastProgressAt>=100){ lastProgressAt=now; pendingProgress={};
           postMessage({type:'progress',id:curId,line:s}); }
@@ -48,7 +60,7 @@ function dumpTT(){
   }catch(e){ postMessage({type:'ttDump',bytes:null}); }
 }
 function runSearch(d){
-  lines=[]; curId=d.id;
+  lines=[]; curId=d.id; curPvIdx=-1; pendingProgress={}; lastProgressAt=0;
   const send=c=>mod.sendCommand(c);
   send('START 15'); send('INFO rule '+d.rule); send('INFO thread_num 1');
   send('INFO show_detail 2'); send('INFO max_node '+d.nodes);

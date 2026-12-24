@@ -73,8 +73,13 @@ async function loadReuseStore(){
     return; }
   const tt=await idbGet('tt'); if(tt) ttBytes=tt;
   const recs=await idbGet('posCache');
-  if(Array.isArray(recs)) for(const [k,v] of recs)
-    if(!posCache.has(k)) posCache.set(k,v);
+  // Version 2 records only: version 1 (bare array) may contain mate
+  // bounds leaked from candidate progress lines (2026-12-24 photo
+  // position: -M8 stored for a -M24 position). Records are
+  // recomputable, so discard the old format instead of trusting it.
+  if(recs&&recs.v===2&&Array.isArray(recs.entries))
+    for(const [k,v] of recs.entries)
+      if(!posCache.has(k)) posCache.set(k,v);
   reuseLoaded=true;
   if(worker&&workerReady&&!ttLoadSent){ ttLoadSent=true;
     try{ worker.postMessage({type:'loadTT',bytes:ttBytes}); }catch(e){} }
@@ -99,7 +104,8 @@ function persistPosCache(now){
   posCacheDirty=true;
   if(now){ if(posPersistTimer){clearTimeout(posPersistTimer);posPersistTimer=null;}
     posCacheDirty=false;
-    idbPut('posCache',[...posCache.entries()].slice(-5000)); return; }
+    idbPut('posCache',{v:2,entries:[...posCache.entries()].slice(-5000)});
+    return; }
   if(posPersistTimer) return;
   // Measured: during search this wrote the whole record set to
   // IndexedDB about once a second. Records are also kept in memory;
@@ -123,7 +129,7 @@ if(typeof addEventListener!=='undefined'){
     });
 }
 function startWorker(){
-  workerReady=false; ttLoadSent=false; worker=new Worker('app-worker.js?v=4');
+  workerReady=false; ttLoadSent=false; worker=new Worker('app-worker.js?v=5');
   worker.onmessage=ev=>{ const d=ev.data;
     if(d.type==='ready'){ workerReady=true;
       // Restore all past computation (TT dump) before any search;
@@ -1075,9 +1081,22 @@ function startRealtimeSearch(){
     const newEv=search.bestEval;
     const newMate=newEv&&(newEv.kind==='mate'||newEv.kind==='mated');
     // Keep the tightest mate record: a later chunk that finds only a
-    // longer (or no) mate must not make the display regress.
-    if(newMate) rt.mateConfirmed=true;
+    // longer (or no) mate must not make the display regress. But a
+    // bound that only ever arrived via progress lines (never from a
+    // completed chunk) is unconfirmed: progress once leaked a worse
+    // candidate's -M8 as the position bound (true -M24, photo
+    // 2026-12-24) and every completed chunk was then rejected for
+    // being looser, so reconstruction within 8 could never succeed.
+    // A completed chunk overrides an unconfirmed tighter bound.
+    const prevConfirmed=rt.confirmedBound;
+    if(newMate){ rt.mateConfirmed=true;
+      rt.confirmedBound=prevConfirmed==null?newEv.plies:
+        Math.min(prevConfirmed,newEv.plies); }
+    const oldUnconfirmed=oldMate&&
+      (prevConfirmed==null||oldEv.plies<prevConfirmed);
     const adopt=!oldMate||(newMate&&newEv.plies<oldEv.plies)||
+      (oldUnconfirmed&&newEv&&
+        !(newMate&&newEv.plies<=oldEv.plies))||
       (newMate&&newEv.plies===oldEv.plies&&
         pvEndsInWin(rt.movesLen,search.bestPv||[])&&
         !pvEndsInWin(rt.movesLen,rt.pv))||
@@ -1089,9 +1108,19 @@ function startRealtimeSearch(){
       rt.candidates=search.candidates||[]; rt.extendedSig=null; }
     if(search.depth!=null) rt.depth=Math.max(rt.depth||0,search.depth);
     rt.nodes=Math.max(rt.nodes||0,rt.spentNodes);
-    const merged={bestMove:rt.pv[0]||search.bestMove,bestEval:rt.eval,
-      bestPv:rt.pv,candidates:rt.candidates||search.candidates||[],
-      depth:rt.depth,totalNodes:rt.spentNodes};
+    // Records must not store an unconfirmed progress-only bound:
+    // cacheSearchResult keeps the tightest mate, so one leaked
+    // candidate bound would poison the position record forever.
+    const rtEv=rt.eval, rtMate=rtEv&&(rtEv.kind==='mate'||rtEv.kind==='mated');
+    const unconfirmed=rtMate&&(rt.confirmedBound==null||
+      rtEv.plies<rt.confirmedBound);
+    const merged=unconfirmed?
+      {bestMove:search.bestMove,bestEval:search.bestEval,
+       bestPv:search.bestPv||[],candidates:search.candidates||[],
+       depth:rt.depth,totalNodes:rt.spentNodes}:
+      {bestMove:rt.pv[0]||search.bestMove,bestEval:rt.eval,
+       bestPv:rt.pv,candidates:rt.candidates||search.candidates||[],
+       depth:rt.depth,totalNodes:rt.spentNodes};
     cacheSearchResult(state.moves.slice(0,rt.movesLen),merged,
       unlimited?rt.spentNodes:budget);
     if(!unlimited&&typeof anaCache!=='undefined'){
@@ -1156,6 +1185,7 @@ function maybeRealtime(){
     budgetValue:rtBudgetValue(),movesLen:state.moves.length,extending:false,extendNote:'',extendedSig:null,
     carriedBound:carried,carriedWinnerBlack,spentNodes:0,mateRefining:false,
     pendingRefine:false,refineDepth:0,seededCache:false,candidates:[],
+    confirmedBound:null,
     sliceNodes:prevRt&&prevRt.sliceNodes?prevRt.sliceNodes:
       Realtime.FIRST_SLICE_NODES};
   // Immediate display (2026-12-21): never a blank 分析中 for seconds.

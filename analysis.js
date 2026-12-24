@@ -156,7 +156,9 @@
   }
   // Engine identity for saved analysis: bump when engine/network changes so
   // stale results from a different engine are never restored.
-  const ENGINE_VERSION='rapfi-1387d11-mix9svq-2';
+  // -3: saved analysis before this may hold mate bounds leaked from
+  // candidate progress lines (2026-12-24); discard and recompute.
+  const ENGINE_VERSION='rapfi-1387d11-mix9svq-3';
   // 5.6: mate distance is an upper bound ("within n plies"), not exact.
   // Evidence (2026-12-21): Rapfi types.h encodes mate_in(ply)=VALUE_MATE-ply
   // and iohelper prints +M(VALUE_MATE-value); the search returns the first
