@@ -34,6 +34,9 @@ let aiTaraMove=null; // placement chosen during AI decision search (avoid re-sea
 let state=null, worker=null, workerReady=false, searchSeq=0, pending=null, lastBest=null, thinkTimer=null, thinkStart=0;
 let statusMsg='';
 let thinkInfo=null, lastSearch=null; // {depth,eval,nodes,pv} / last AI search summary
+// 3.8: saved nodes are NOT reinvested beyond the set budget
+// (user decision 2026-12-27: the set node count is the upper
+// bound; a record that saves searching simply plays sooner).
 
 // ---- Computation reuse: persistent TT + position records ----
 // IndexedDB holds (1) Rapfi's whole transposition-table dump and
@@ -73,13 +76,27 @@ async function loadReuseStore(){
     return; }
   const tt=await idbGet('tt'); if(tt) ttBytes=tt;
   const recs=await idbGet('posCache');
-  // Version 2 records only: version 1 (bare array) may contain mate
-  // bounds leaked from candidate progress lines (2026-12-24 photo
-  // position: -M8 stored for a -M24 position). Records are
-  // recomputable, so discard the old format instead of trusting it.
-  if(recs&&recs.v===2&&Array.isArray(recs.entries))
-    for(const [k,v] of recs.entries)
-      if(!posCache.has(k)) posCache.set(k,v);
+  // Version 1 (bare array) may contain mate bounds leaked from
+  // candidate progress lines (2026-12-24 photo position: -M8
+  // stored for a -M24 position), so it is discarded. Version 2
+  // keys are move sequences in actual orientation; version 3 keys
+  // are symmetry-canonical (3.8). V2 records are migrated, not
+  // dropped: parse the move list, canonicalise, map the search.
+  if(recs&&recs.v===3&&Array.isArray(recs.entries))
+    for(const [k,v] of recs.entries) Reuse.mergeRecord(posCache,k,v);
+  else if(recs&&recs.v===2&&Array.isArray(recs.entries))
+    for(const [k,v] of recs.entries){
+      const bar=k.indexOf('|'); if(bar<0) continue;
+      const rule=k.slice(0,bar);
+      const moves=k.slice(bar+1)?k.slice(bar+1).split(';').map(p=>{
+        const [x,y]=p.split(',').map(Number); return {x,y}; }):[];
+      if(moves.some(m=>!isFinite(m.x)||!isFinite(m.y))) continue;
+      const c=Reuse.canonical(rule,moves);
+      Reuse.mergeRecord(posCache,c.key,Object.assign({},v,
+        {search:Reuse.toCanonical(v.search,c.transform)}));
+    }
+  mergeBundledRecords();
+  Reuse.prune(posCache,POS_CACHE_LIMIT,POS_CACHE_TARGET);
   reuseLoaded=true;
   if(worker&&workerReady&&!ttLoadSent){ ttLoadSent=true;
     try{ worker.postMessage({type:'loadTT',bytes:ttBytes}); }catch(e){} }
@@ -104,7 +121,7 @@ function persistPosCache(now){
   posCacheDirty=true;
   if(now){ if(posPersistTimer){clearTimeout(posPersistTimer);posPersistTimer=null;}
     posCacheDirty=false;
-    idbPut('posCache',{v:2,entries:[...posCache.entries()].slice(-5000)});
+    idbPut('posCache',{v:3,entries:[...posCache.entries()]});
     return; }
   if(posPersistTimer) return;
   // Measured: during search this wrote the whole record set to
@@ -120,11 +137,13 @@ if(typeof addEventListener!=='undefined'){
       if(pageHidden()){
         // Stop starting new work; drop the realtime slice chain.
         if(pending&&pending.kind==='realtime') cancelRealtimeSearch();
+        if(typeof cancelPonder==='function') cancelPonder();
         persistPosCache(true); flushAnaCache();
         lastTTDump=0; scheduleTTDump();
       } else {
         if(typeof maybeRealtime==='function') maybeRealtime();
         if(typeof maybeAI==='function') maybeAI();
+        render();
       }
     });
 }
@@ -317,9 +336,37 @@ async function maybeAI(){
   }
   const place=Game.actorToPlace(state), choose=Game.actorToChoose(state);
   if(isAIActor(place)||(state.mode==='aivai'&&place)){
-    const nodes=state.mode==='aivai'?colorBudget(Game.turnColor(state)):
+    const budget=state.mode==='aivai'?colorBudget(Game.turnColor(state)):
       (state.phase==='play')?playBudget():openingBudget();
-    const r=await engineSearch(nodes);
+    const color=Game.turnColor(state);
+    // 3.8: consult past computation before searching. Opening
+    // placements keep their balance-oriented search (a strongest
+    // move record is the wrong tool there); play-phase moves use
+    // records: proven mate or a sufficient record plays instantly,
+    // a partial record searches only the shortfall. Saved nodes
+    // are not reinvested: the set budget is the upper bound.
+    let record=null, decision={action:'search',nodes:budget,saved:0};
+    if(state.phase==='play'){
+      record=cachedSearchResult(state.moves,0);
+      decision=Reuse.decide(record,budget);
+      // A record move must still be legal here (forbidden point,
+      // occupied): symmetry mapping is exact, but never trust a
+      // stored move blindly.
+      if(decision.action==='instant'){
+        const bm=record.search.bestMove;
+        const board=Rules.boardFromMoves(state.moves);
+        if(!bm||!Rules.evaluateMove(board,bm.x,bm.y,color,state.rule).legal)
+          decision={action:'search',nodes:budget,saved:0};
+      }
+    }
+    let r, nodes=decision.nodes;
+    if(decision.action==='instant'){
+      const bm=record.search.bestMove;
+      r={move:bm.x+','+bm.y,lines:null,wallMs:0,nodes:0,
+        evalLine:'INFO EVAL '+(record.search.bestEval.text||'')};
+    } else {
+      r=await engineSearch(nodes);
+    }
     const m=/(\d+),(\d+)/.exec(r.move||'');
     const mv=m?{x:+m[1],y:+m[2]}:firstLegal();
     if(mv){ const idx=state.moves.length; const res=Game.applyMove(state,mv.x,mv.y);
@@ -327,13 +374,20 @@ async function maybeAI(){
       if(!res.ok){ const f=firstLegal(); if(f&&Game.applyMove(state,f.x,f.y).ok) placed=f; }
       if(placed){
         if(!r.interrupted&&r.lines) cacheSearchResult(state.moves.slice(0,idx),
-          Analysis.parseSearch(r.lines),nodes);
+          Analysis.parseSearch(r.lines),
+          decision.action==='topup'?budget:nodes);
         const msg=(r.lines||[]).filter(l=>l.startsWith('MESSAGE Speed')).pop()||'';
         const nm=/Node (\d+)K/.exec(msg);
-        lastSearch={move:Rules.coordName(placed.x,placed.y),budget:nodes,
+        lastSearch={move:Rules.coordName(placed.x,placed.y),budget,
           color:idx%2===0?Rules.BLACK:Rules.WHITE,
           nodes:r.nodes!=null?r.nodes:(nm?+nm[1]*1000:null),wallMs:r.wallMs,
-          eval:parseEval(r.evalLine),provisional:!!r.interrupted};
+          eval:parseEval(r.evalLine),provisional:!!r.interrupted,
+          reuse:decision.action==='instant'?
+            {kind:decision.mate?'mate':'record',
+             recordBudget:record.budget||0,ponder:record.source==='ponder'}:
+            decision.action==='topup'?
+            {kind:'topup',recordBudget:record.budget||0,
+             ponder:record.source==='ponder'}:null};
         if(r.interrupted){ state.provisional=(state.provisional||[]).concat([idx]);
           statusMsg=(state.mode==='aivai'?(lastSearch.color===Rules.BLACK?'黒':'白')+'のコンピュータ':'AI')+
             'は考えを中断し、暫定手 '+lastSearch.move+' を指した（探索完了前の手）'; }
@@ -537,7 +591,16 @@ function render(){
     '、予算'+lastSearch.budget.toLocaleString()+'局面'+
     (lastSearch.nodes!=null?'、実探索'+lastSearch.nodes.toLocaleString()+'局面':'')+
     (lastSearch.wallMs!=null?'、'+(lastSearch.wallMs/1000).toFixed(1)+'秒':'')+
-    (lastSearch.provisional?'、暫定手（中断）':'、探索完了')+'。'+budgetNote:
+    (lastSearch.provisional?'、暫定手（中断）':
+     lastSearch.reuse&&lastSearch.reuse.kind==='mate'?
+       '、詰みの記録から即指し（探索なし）':
+     lastSearch.reuse&&lastSearch.reuse.kind==='record'?
+       '、'+(lastSearch.reuse.ponder?'先読みの':'')+'記録から即指し（記録'+
+       lastSearch.reuse.recordBudget.toLocaleString()+'局面、探索なし）':
+     lastSearch.reuse&&lastSearch.reuse.kind==='topup'?
+       '、'+(lastSearch.reuse.ponder?'先読みの':'')+'記録'+
+       lastSearch.reuse.recordBudget.toLocaleString()+'局面の続きだけ探索':
+     '、探索完了')+'。'+budgetNote:
     budgetNote;
   const ac=$('aivaiCtl');
   if(ac){ ac.style.display=state.mode==='aivai'?'':'none';
@@ -552,10 +615,11 @@ function render(){
   $('taraTen').style.display=state.moves.length===4?'':'none';
   renderAnalysis();
   if(typeof renderEditor==='function') renderEditor();
-  const hb=$('hintBtn'); if(hb) hb.disabled=!(state.mode==='ai'&&state.phase==='play'&&!pending&&Game.actorToPlace(state)==='A');
+  const hb=$('hintBtn'); if(hb) hb.disabled=!(state.mode==='ai'&&state.phase==='play'&&(!pending||pending.kind==='ponder')&&Game.actorToPlace(state)==='A');
   if(typeof renderLearning==='function') renderLearning();
   if(typeof syncRealtimeUI==='function') syncRealtimeUI();
   if(typeof maybeRealtime==='function') maybeRealtime();
+  if(typeof maybePonder==='function') maybePonder();
 }
 function save(){ try{ localStorage.setItem('gomoku-state',JSON.stringify(state)); }catch(e){} }
 function newGameFromUI(){
@@ -563,6 +627,7 @@ function newGameFromUI(){
   aiTaraMove=null;
   state=Game.newGame({rule:$('rule').value,opening:$('opening').value,mode:$('mode').value,humanSide:$('side').value});
   aivaiAuto=state.mode==='aivai'; aivaiStep=false;
+  cancelPonder();
   viewUpTo=null; replay=null; anaSelected=null; quiz=null; $('replayCtl').style.display='none';
   statusMsg=''; save(); render(); maybeAI();
 }
@@ -586,7 +651,8 @@ if($('aivaiStop')) $('aivaiStop').onclick=()=>{
   statusMsg='コンピュータ同士の対局を止めた。「開始」で再開、「再戦」で最初から';
   if(pending&&pending.kind==='play') $('interrupt').onclick();
   render(); };
-$('undo').onclick=()=>{ if((pending&&pending.kind!=='realtime')||quiz) return;
+$('undo').onclick=()=>{ if(pending&&pending.kind==='ponder') cancelPonder();
+  if((pending&&pending.kind!=='realtime')||quiz) return;
   if(pending&&pending.kind==='realtime') cancelRealtimeSearch();
   aivaiAuto=false; aivaiStep=false;
   viewUpTo=null; replay=null; $('replayCtl').style.display='none'; const r=Game.undo(state); if(state.provisional) state.provisional=state.provisional.filter(i=>i<state.moves.length);
@@ -627,11 +693,12 @@ $('exportPlain').onclick=()=>{ $('kifuText').value=Game.formatKifuPlain(state); 
   statusMsg='座標だけ書き出した（開局の判断やルールは含まれない）'; render(); };
 $('import').onclick=()=>{ const r=Game.parseKifu($('kifuText').value,{rule:$('rule').value,mode:$('mode').value,humanSide:$('side').value});
   if(!r.ok){ statusMsg='読み込み失敗：'+r.reason; render(); return; }
-  state=r.state; aivaiAuto=false; aivaiStep=false; // imported aivai game starts paused
+  state=r.state; cancelPonder(); aivaiAuto=false; aivaiStep=false; // imported aivai game starts paused
   viewUpTo=null; replay=null; anaSelected=null; quiz=null; $('replayCtl').style.display='none'; $('rule').value=state.rule; $('opening').value=state.opening;
   $('mode').value=state.mode; $('side').value=state.humanSide;
   statusMsg='棋譜を読み込んだ（'+(r.format||'形式不明')+'）'; save(); render(); maybeAI(); };
 $('board').addEventListener('click',ev=>{
+  if(pending&&pending.kind==='ponder') cancelPonder();
   if((pending&&pending.kind!=='realtime')||analyzing||replay||!state) return;
   const cv=$('board'), rect=cv.getBoundingClientRect();
   const px=(ev.clientX-rect.left)*(cv._size/rect.width), py=(ev.clientY-rect.top)*(cv._size/rect.height);
@@ -669,19 +736,30 @@ let rtOn=false, rtPaused=false, rt=null, rtCarry=null;
 // itself is also kept alive so Rapfi's transposition table
 // persists across searches (see cancelRealtimeSearch).
 const posCache=new Map();
-function posCacheKey(moves){ return state.rule+'|'+moves.map(m=>m.x+','+m.y).join(';'); }
-function cacheSearchResult(moves,search,budget){
+// 3.8: records are keyed by the symmetry-canonical position (rule
+// + stone sets), so a rotated/reflected copy of a known position,
+// or the same position reached in a different move order, hits the
+// same record. Stored searches are in canonical orientation and
+// mapped back on read. Eviction is by value (proven mates, then
+// larger budgets), not age: the old FIFO dropped exactly the
+// records worth most. Limit stays 5000: a typical record (5
+// candidates, 15-ply PVs) serialises to about 2KB, so 5000 is
+// already ~9MB in IndexedDB; raising it risks iPhone Safari
+// quota eviction of the whole store, TT included.
+const POS_CACHE_LIMIT=5000, POS_CACHE_TARGET=4500;
+function mergeBundledRecords(){
+  if(typeof BUNDLED_RECORDS==='undefined') return;
+  for(const [k,v] of BUNDLED_RECORDS) Reuse.mergeRecord(posCache,k,v);
+}
+mergeBundledRecords();
+function cacheSearchResult(moves,search,budget,source){
   if(!search||!search.bestEval) return;
   const put=(mv,entry)=>{
-    const k=posCacheKey(mv), old=posCache.get(k);
-    const oe=old&&old.search.bestEval, ne=entry.search.bestEval;
-    const oMate=oe&&(oe.kind==='mate'||oe.kind==='mated');
-    const nMate=ne&&(ne.kind==='mate'||ne.kind==='mated');
-    if(oMate&&(!nMate||ne.plies>oe.plies)) return; // keep tightest mate
-    if(old&&(old.budget||0)>=(entry.budget||0)&&!nMate) return;
-    posCache.set(k,entry);
+    const c=Reuse.canonical(state.rule,mv);
+    Reuse.mergeRecord(posCache,c.key,Object.assign({},entry,
+      {search:Reuse.toCanonical(entry.search,c.transform)}));
   };
-  put(moves,{search,budget:budget||0});
+  put(moves,{search,budget:budget||0,source:source||null});
   const pv=search.bestPv||[];
   // Sub-position records derived from the PV inherit bound-i only
   // if the PV itself is a line within the bound. A longer known
@@ -690,28 +768,135 @@ function cacheSearchResult(moves,search,budget){
   // mate bounds (even 0) for positions never proven.
   const ev0=search.bestEval;
   if(ev0&&(ev0.kind==='mate'||ev0.kind==='mated')&&pv.length>ev0.plies){
-    while(posCache.size>5000) posCache.delete(posCache.keys().next().value);
+    Reuse.prune(posCache,POS_CACHE_LIMIT,POS_CACHE_TARGET);
     persistPosCache(); return;
   }
   for(let i=1;i<pv.length;i++){
     let ev=search.bestEval;
     for(let j=0;j<i;j++) ev=Analysis.negate(ev);
     if(ev&&(ev.kind==='mate'||ev.kind==='mated')) ev={kind:ev.kind,plies:Math.max(0,ev.plies-2*i),text:(ev.kind==='mate'?'+M':'-M')+Math.max(0,ev.plies-2*i)};
-    put(moves.concat(pv.slice(0,i)),{budget:budget||0,search:{
+    put(moves.concat(pv.slice(0,i)),{budget:budget||0,source:source||null,search:{
       bestMove:pv[i],bestEval:ev,bestPv:pv.slice(i),
       candidates:[{move:pv[i],eval:ev,pv:pv.slice(i)}],
       depth:search.depth,totalNodes:search.totalNodes}});
   }
-  while(posCache.size>5000) posCache.delete(posCache.keys().next().value);
+  Reuse.prune(posCache,POS_CACHE_LIMIT,POS_CACHE_TARGET);
   persistPosCache();
 }
+// Record for a position, search mapped back to actual orientation.
+// minBudget>0 hides insufficient non-mate records (analysis use);
+// play passes 0 and lets Reuse.decide judge sufficiency itself.
 function cachedSearchResult(moves,minBudget){
-  const e=posCache.get(posCacheKey(moves));
+  const c=Reuse.canonical(state.rule,moves);
+  const e=posCache.get(c.key);
   if(!e) return null;
   const ev=e.search.bestEval;
-  if(ev&&(ev.kind==='mate'||ev.kind==='mated')) return e;
-  return (e.budget||0)>=(minBudget||0)?e:null;
+  if(!Reuse.isMate(ev)&&(e.budget||0)<(minBudget||0)) return null;
+  return Object.assign({},e,
+    {search:Reuse.fromCanonical(e.search,c.transform)});
 }
+
+// ---- 3.8 Pondering (先読み): think during the opponent's turn ----
+// Off by default (battery); only when the user turns it on. While
+// the human is to move in AI mode, search the positions after the
+// human's likely replies (top candidates), each up to the play
+// budget, in short slices so a human move is never stuck behind a
+// long search. Results land in the same position records (marked
+// source:'ponder') and the live transposition table, so a hit
+// plays instantly / tops up, and a miss is still a record for
+// later. The play budget itself is unchanged: pondering only
+// moves when the computation happens. Hidden tab: no pondering
+// (same battery rule as realtime analysis).
+let ponderOn=false, ponderToken=0, ponderState=null;
+function ponderInfoText(t){ const el=$('ponderInfo'); if(el) el.textContent=t||''; }
+function cancelPonder(){
+  ponderToken++;
+  if(pending&&pending.kind==='ponder'){
+    const p=pending; pending=null; p.resolve({interrupted:true,lines:[]});
+  }
+  ponderState=null; ponderInfoText('');
+}
+function ponderWanted(){
+  return ponderOn&&state&&state.mode==='ai'&&state.phase==='play'&&
+    workerReady&&!pending&&!analyzing&&!pageHidden()&&
+    !(typeof quiz!=='undefined'&&quiz)&&!replay&&viewUpTo==null&&
+    !(typeof editor!=='undefined'&&editor)&&
+    Game.actorToPlace(state)==='A';
+}
+async function ponderSliceSearch(moves,budget,token,label){
+  // Sliced cumulative search of one position up to `budget` nodes,
+  // recording after every slice so partial pondering still counts.
+  let spent=0, slice=Realtime.FIRST_SLICE_NODES, search=null;
+  const existing=cachedSearchResult(moves,0);
+  if(existing&&(Reuse.isMate(existing.search.bestEval)||
+      (existing.budget||0)>=budget)) return existing.search;
+  if(existing&&existing.source!=='bundled') spent=existing.budget||0;
+  while(spent<budget){
+    if(token!==ponderToken||pageHidden()) return null;
+    const nodes=Math.min(slice,budget-spent);
+    ponderInfoText('先読み中：'+label+'（'+spent.toLocaleString()+'／'+
+      budget.toLocaleString()+'局面。電池を使う）');
+    const r=await engineAnalyzeMoves(moves,nodes,'ponder');
+    if(token!==ponderToken||r.interrupted) return null;
+    search=Analysis.parseSearch(r.lines||[]);
+    spent+=(search.totalNodes||nodes);
+    if(search.bestEval) cacheSearchResult(moves,search,spent,'ponder');
+    slice=Realtime.nextSliceNodes(nodes,search.totalNodes||nodes,r.wallMs);
+    if(search.totalNodes!=null&&search.totalNodes<nodes*0.5) break;
+    if(Reuse.isMate(search.bestEval)) break;
+  }
+  return search;
+}
+async function runPonder(token){
+  const base=state.moves.slice(), budget=playBudget();
+  ponderState={baseLen:base.length};
+  // Candidate replies: from an existing record if it has them,
+  // else one short slice on the current position to rank replies.
+  let candidates=[];
+  const rec=cachedSearchResult(base,0);
+  if(rec&&rec.search.candidates&&rec.search.candidates.length)
+    candidates=rec.search.candidates.map(c=>c.move);
+  if(!candidates.length){
+    const s=await ponderSliceSearch(base,
+      Math.min(budget,100000),token,'相手の応手を調べている');
+    if(token!==ponderToken||!s) return;
+    candidates=(s.candidates||[]).map(c=>c.move);
+    if(!candidates.length&&s.bestMove) candidates=[s.bestMove];
+  }
+  const board=Rules.boardFromMoves(base);
+  const humanColor=Game.turnColor(state);
+  let done=0;
+  for(const mv of candidates.slice(0,5)){
+    if(token!==ponderToken||pageHidden()) return;
+    if(!mv||!Rules.evaluateMove(board,mv.x,mv.y,humanColor,state.rule).legal)
+      continue;
+    const s=await ponderSliceSearch(base.concat([mv]),budget,token,
+      '相手が'+Rules.coordName(mv.x,mv.y)+'と指した場合を調べている');
+    if(token!==ponderToken) return;
+    if(s) done++;
+  }
+  if(token===ponderToken){
+    ponderState=null;
+    ponderInfoText('先読み完了：相手の応手'+done+
+      '通りを調べた（当たれば記録からすぐ指す）');
+  }
+}
+function maybePonder(){
+  if(!ponderWanted()) return;
+  if(ponderState&&ponderState.baseLen===state.moves.length) return;
+  const token=++ponderToken;
+  runPonder(token);
+}
+if($('ponderToggle')) $('ponderToggle').onchange=()=>{
+  ponderOn=!!$('ponderToggle').checked;
+  try{ localStorage.setItem('gomoku-ponder',ponderOn?'1':'0'); }catch(e){}
+  if(!ponderOn) cancelPonder();
+  statusMsg=ponderOn?
+    '先読みを入れた。相手の手番の間に考え続けるので、電池の減りは速くなる':
+    '先読みを切った';
+  render();
+};
+
 // rt: {key,pv,eval,depth,nodes,done,started,budgetValue,movesLen,
 //      carriedBound,carriedWinnerBlack}
 // Mate numbers are upper bounds from separate searches, so consecutive
@@ -1457,6 +1642,7 @@ async function analyzeMovesMateRefining(moves,budget,kind,rule,shouldContinue){
   return best?{search:best,wallMs,spent}:null;
 }
 async function analyzePosition(prefixLen,budget){
+  if(pending&&pending.kind==='ponder') cancelPonder();
   const key=anaKey(prefixLen,budget);
   if(anaCache.has(key)){
     const entry=anaCache.get(key);
@@ -2281,6 +2467,7 @@ if($('editorStart'))$('editorStart').onclick=()=>{
  statusMsg='作った局面から対局を始めた';save();render();maybeAI();};
 // 4.6 hint: best move + PV + explanation, stone is not placed.
 if($('hintBtn'))$('hintBtn').onclick=async()=>{
+ if(pending&&pending.kind==='ponder') cancelPonder();
  const info=$('hintInfo');
  if(!state||state.mode!=='ai'||state.phase!=='play'||pending||analyzing||!workerReady||
     Game.actorToPlace(state)!=='A'){
@@ -2391,6 +2578,8 @@ if($('summaryBtn'))$('summaryBtn').onclick=renderSummary;
     const rd=localStorage.getItem('gomoku-rt-display');
     if(rd&&$('rtDisplay')&&Realtime.DISPLAY_MODES.includes(rd))
       $('rtDisplay').value=rd; }catch(e){}
+  try{ ponderOn=localStorage.getItem('gomoku-ponder')==='1';
+    if($('ponderToggle')) $('ponderToggle').checked=ponderOn; }catch(e){}
   loadAnaCache(); loadLearning();
   loadReuseStore(); startWorker(); render();
 })();

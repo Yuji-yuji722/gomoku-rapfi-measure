@@ -169,6 +169,7 @@ select,button,input[type=number],input[type=text]{min-height:46px}
 <label>対戦 <select id="mode"><option value="ai">AI対戦</option><option value="hh">人間同士</option><option value="aivai">コンピュータ同士</option></select></label>
 <label>手番 <select id="side"><option value="black">先手（黒／swap2では3手置く側／公式開局では仮先）</option><option value="white">後手（白／swap2では選ぶ側／公式開局では仮後）</option></select></label>
 <span class="field"><label for="playBudget">対局の探索局面数（AI対戦）</label><input id="playBudget" type="number" value="2000000" min="1000" step="10000"></span>
+<span class="field"><label class="checkLabel"><input id="ponderToggle" type="checkbox">相手の手番の間に考える（先読み）</label></span>
 <span class="field"><label for="openingBudget">開局の探索局面数（公式開局・swap2）</label><input id="openingBudget" type="number" value="2000000" min="1000" step="10000"></span>
 <span class="field"><label for="blackBudget">黒の探索局面数（コンピュータ同士）</label><input id="blackBudget" type="number" value="2000000" min="1000" step="10000"></span>
 <span class="field"><label for="whiteBudget">白の探索局面数（コンピュータ同士）</label><input id="whiteBudget" type="number" value="2000000" min="1000" step="10000"></span>
@@ -195,6 +196,7 @@ select,button,input[type=number],input[type=text]{min-height:46px}
 </div>
 <div id="rtInfo"></div>
 <div id="lastSearch" class="note"></div>
+<div id="ponderInfo" class="note"></div>
 <div id="hintInfo"></div>
 <div id="status">エンジン読み込み中…（初回は約40MBの読み込みがある）</div>
 <div class="controls" id="choice" style="display:none">
@@ -307,5 +309,7 @@ select,button,input[type=number],input[type=text]{min-height:46px}
 <script src="learning.js?v=2"></script>
 <script src="realtime.js?v=5"></script>
 <script src="features.js?v=1"></script>
-<script src="app.js?v=46"></script>
+<script src="reuse.js?v=1"></script>
+<script src="bundled-records.js?v=1"></script>
+<script src="app.js?v=47"></script>
 </body></html>
