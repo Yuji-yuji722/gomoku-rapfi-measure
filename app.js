@@ -339,13 +339,14 @@ async function maybeAI(){
     const budget=state.mode==='aivai'?colorBudget(Game.turnColor(state)):
       (state.phase==='play')?playBudget():openingBudget();
     const color=Game.turnColor(state);
-    // 3.8: consult past computation before searching. Opening
-    // placements keep their balance-oriented search (a strongest
-    // move record is the wrong tool there); play-phase moves use
-    // records: proven mate or a sufficient record plays instantly,
-    // a partial record searches only the shortfall. Saved nodes
-    // are not reinvested: the set budget is the upper bound.
-    let record=null, decision={action:'search',nodes:budget,saved:0};
+    // 3.8 (direction corrected 2026-12-29): past computation is
+    // history to skip, not a best move to copy. A proven mate
+    // plays instantly; any other record means the full budget is
+    // searched on top of the warm transposition table, so the
+    // move is decided deeper than either computation alone.
+    // Opening placements keep their balance-oriented search.
+    let record=null, decision={action:'search',nodes:budget,
+      history:false,recordBudget:0};
     if(state.phase==='play'){
       record=cachedSearchResult(state.moves,0);
       decision=Reuse.decide(record,budget);
@@ -356,7 +357,8 @@ async function maybeAI(){
         const bm=record.search.bestMove;
         const board=Rules.boardFromMoves(state.moves);
         if(!bm||!Rules.evaluateMove(board,bm.x,bm.y,color,state.rule).legal)
-          decision={action:'search',nodes:budget,saved:0};
+          decision={action:'search',nodes:budget,history:false,
+            recordBudget:0};
       }
     }
     let r, nodes=decision.nodes;
@@ -375,7 +377,9 @@ async function maybeAI(){
       if(placed){
         if(!r.interrupted&&r.lines) cacheSearchResult(state.moves.slice(0,idx),
           Analysis.parseSearch(r.lines),
-          decision.action==='topup'?budget:nodes);
+          // Effective computation behind the record accumulates:
+          // history nodes plus the nodes newly searched on top.
+          decision.history?(decision.recordBudget+budget):budget);
         const msg=(r.lines||[]).filter(l=>l.startsWith('MESSAGE Speed')).pop()||'';
         const nm=/Node (\d+)K/.exec(msg);
         lastSearch={move:Rules.coordName(placed.x,placed.y),budget,
@@ -383,10 +387,10 @@ async function maybeAI(){
           nodes:r.nodes!=null?r.nodes:(nm?+nm[1]*1000:null),wallMs:r.wallMs,
           eval:parseEval(r.evalLine),provisional:!!r.interrupted,
           reuse:decision.action==='instant'?
-            {kind:decision.mate?'mate':'record',
-             recordBudget:record.budget||0,ponder:record.source==='ponder'}:
-            decision.action==='topup'?
-            {kind:'topup',recordBudget:record.budget||0,
+            {kind:'mate',recordBudget:record.budget||0,
+             ponder:record.source==='ponder'}:
+            decision.history?
+            {kind:'history',recordBudget:decision.recordBudget,
              ponder:record.source==='ponder'}:null};
         if(r.interrupted){ state.provisional=(state.provisional||[]).concat([idx]);
           statusMsg=(state.mode==='aivai'?(lastSearch.color===Rules.BLACK?'黒':'白')+'のコンピュータ':'AI')+
@@ -594,12 +598,10 @@ function render(){
     (lastSearch.provisional?'、暫定手（中断）':
      lastSearch.reuse&&lastSearch.reuse.kind==='mate'?
        '、詰みの記録から即指し（探索なし）':
-     lastSearch.reuse&&lastSearch.reuse.kind==='record'?
-       '、'+(lastSearch.reuse.ponder?'先読みの':'')+'記録から即指し（記録'+
-       lastSearch.reuse.recordBudget.toLocaleString()+'局面、探索なし）':
-     lastSearch.reuse&&lastSearch.reuse.kind==='topup'?
-       '、'+(lastSearch.reuse.ponder?'先読みの':'')+'記録'+
-       lastSearch.reuse.recordBudget.toLocaleString()+'局面の続きだけ探索':
+     lastSearch.reuse&&lastSearch.reuse.kind==='history'?
+       '、過去の計算（'+(lastSearch.reuse.ponder?'先読み':'記録')+
+       lastSearch.reuse.recordBudget.toLocaleString()+
+       '局面）を使って深く読んだ':
      '、探索完了')+'。'+budgetNote:
     budgetNote;
   const ac=$('aivaiCtl');
@@ -756,8 +758,14 @@ function cacheSearchResult(moves,search,budget,source){
   if(!search||!search.bestEval) return;
   const put=(mv,entry)=>{
     const c=Reuse.canonical(state.rule,mv);
+    // histT: board orientation this computation was done in. The
+    // transposition table keys are orientation-specific, so the
+    // history only matches a later visit in the same orientation
+    // (same canonical transform); a rotated copy of the position
+    // hits the record but not the table.
     Reuse.mergeRecord(posCache,c.key,Object.assign({},entry,
-      {search:Reuse.toCanonical(entry.search,c.transform)}));
+      {histT:c.transform,historyBudget:entry.budget||0,
+       search:Reuse.toCanonical(entry.search,c.transform)}));
   };
   put(moves,{search,budget:budget||0,source:source||null});
   const pv=search.bestPv||[];
@@ -778,14 +786,16 @@ function cacheSearchResult(moves,search,budget,source){
     put(moves.concat(pv.slice(0,i)),{budget:budget||0,source:source||null,search:{
       bestMove:pv[i],bestEval:ev,bestPv:pv.slice(i),
       candidates:[{move:pv[i],eval:ev,pv:pv.slice(i)}],
-      depth:search.depth,totalNodes:search.totalNodes}});
+      depth:search.depth!=null?Math.max(1,search.depth-i):null,
+      totalNodes:search.totalNodes}});
   }
   Reuse.prune(posCache,POS_CACHE_LIMIT,POS_CACHE_TARGET);
   persistPosCache();
 }
 // Record for a position, search mapped back to actual orientation.
-// minBudget>0 hides insufficient non-mate records (analysis use);
-// play passes 0 and lets Reuse.decide judge sufficiency itself.
+// minBudget>0 hides insufficient non-mate records; play passes 0
+// and lets Reuse.decide judge (mate instant, else search on top
+// of the computation history).
 function cachedSearchResult(moves,minBudget){
   const c=Reuse.canonical(state.rule,moves);
   const e=posCache.get(c.key);
@@ -793,7 +803,12 @@ function cachedSearchResult(moves,minBudget){
   const ev=e.search.bestEval;
   if(!Reuse.isMate(ev)&&(e.budget||0)<(minBudget||0)) return null;
   return Object.assign({},e,
-    {search:Reuse.fromCanonical(e.search,c.transform)});
+    {historyMatch:e.histT!=null&&e.histT===c.transform,
+     // Records saved before historyBudget existed: an own record
+     // with a known orientation counts its whole budget.
+     historyBudget:e.historyBudget!=null?e.historyBudget:
+       (e.source!=='bundled'&&e.histT!=null?(e.budget||0):0),
+     search:Reuse.fromCanonical(e.search,c.transform)});
 }
 
 // ---- 3.8 Pondering (先読み): think during the opponent's turn ----
@@ -803,9 +818,9 @@ function cachedSearchResult(moves,minBudget){
 // budget, in short slices so a human move is never stuck behind a
 // long search. Results land in the same position records (marked
 // source:'ponder') and the live transposition table, so a hit
-// plays instantly / tops up, and a miss is still a record for
-// later. The play budget itself is unchanged: pondering only
-// moves when the computation happens. Hidden tab: no pondering
+// means the play search starts from that history and goes
+// deeper (2026-12-29 direction; it no longer plays instantly),
+// and a miss is still a record for later. Hidden tab: no pondering
 // (same battery rule as realtime analysis).
 let ponderOn=false, ponderToken=0, ponderState=null;
 function ponderInfoText(t){ const el=$('ponderInfo'); if(el) el.textContent=t||''; }
@@ -828,18 +843,29 @@ async function ponderSliceSearch(moves,budget,token,label){
   // recording after every slice so partial pondering still counts.
   let spent=0, slice=Realtime.FIRST_SLICE_NODES, search=null;
   const existing=cachedSearchResult(moves,0);
-  if(existing&&(Reuse.isMate(existing.search.bestEval)||
-      (existing.budget||0)>=budget)) return existing.search;
-  if(existing&&existing.source!=='bundled') spent=existing.budget||0;
-  while(spent<budget){
+  if(existing&&Reuse.isMate(existing.search.bestEval))
+    return existing.search;
+  // Pondering adds up to `budget` new nodes on top of whatever
+  // history exists for this position (it deepens, it does not
+  // stop at a sufficient record).
+  const base=(existing&&existing.historyMatch)?
+    (existing.historyBudget||0):0;
+  spent=base;
+  let startDepth=(existing&&existing.historyMatch&&
+    existing.search.depth)?existing.search.depth:1;
+  while(spent<base+budget){
     if(token!==ponderToken||pageHidden()) return null;
-    const nodes=Math.min(slice,budget-spent);
-    ponderInfoText('先読み中：'+label+'（'+spent.toLocaleString()+'／'+
-      budget.toLocaleString()+'局面。電池を使う）');
-    const r=await engineAnalyzeMoves(moves,nodes,'ponder');
+    const nodes=Math.min(slice,base+budget-spent);
+    ponderInfoText('先読み中：'+label+'（過去の計算'+
+      base.toLocaleString()+'局面＋新たに'+
+      (spent-base).toLocaleString()+'／'+budget.toLocaleString()+
+      '局面。電池を使う）');
+    const r=await engineAnalyzeMoves(moves,nodes,'ponder',null,null,
+      {startDepth});
     if(token!==ponderToken||r.interrupted) return null;
     search=Analysis.parseSearch(r.lines||[]);
     spent+=(search.totalNodes||nodes);
+    if(search.depth) startDepth=search.depth;
     if(search.bestEval) cacheSearchResult(moves,search,spent,'ponder');
     slice=Realtime.nextSliceNodes(nodes,search.totalNodes||nodes,r.wallMs);
     if(search.totalNodes!=null&&search.totalNodes<nodes*0.5) break;
@@ -878,7 +904,7 @@ async function runPonder(token){
   if(token===ponderToken){
     ponderState=null;
     ponderInfoText('先読み完了：相手の応手'+done+
-      '通りを調べた（当たれば記録からすぐ指す）');
+      '通りを調べた（当たれば過去の計算を使って深く読む）');
   }
 }
 function maybePonder(){
@@ -1211,18 +1237,28 @@ function startRealtimeSearch(){
   // not end the search -- the rest is spent looking for a faster mate.
   if(!rt.seededCache&&!unlimited){
     rt.seededCache=true;
-    const cached=cachedSearchResult(state.moves,budget);
+    const cached=cachedSearchResult(state.moves,0);
     const entry=cached?{search:cached.search}:
       (typeof anaCache!=='undefined'?anaCache.get(anaKey(rt.movesLen,budget)):null);
     if(entry&&entry.search&&entry.search.bestEval){
       rt.pv=entry.search.bestPv||[]; rt.eval=entry.search.bestEval;
       rt.candidates=entry.search.candidates||[];
       rt.depth=entry.search.depth;
-      rt.spentNodes=entry.search.totalNodes||0;
+      const mateSeed=entry.search.bestEval&&
+        (entry.search.bestEval.kind==='mate'||
+         entry.search.bestEval.kind==='mated');
+      // 2026-12-29 direction: a non-mate record is shown at once
+      // but does not end the analysis; the budget is searched on
+      // top of the history to go deeper. A mate record keeps the
+      // old behaviour (refine only while budget remains).
+      rt.spentNodes=mateSeed?(entry.search.totalNodes||0):0;
       rt.nodes=rt.spentNodes; rt.started=true; noteRtCarry();
+      if(cached&&cached.historyMatch&&entry.search.depth)
+        rt.seedDepth=entry.search.depth;
       draw(); syncRealtimeUI();
       const incomplete=rtNeedsMateLine();
-      if(rtShouldRefine(false,budget)){
+      if(!mateSeed){ startRealtimeSearch(); }
+      else if(rtShouldRefine(false,budget)){
         rt.mateRefining=true;
         if(incomplete){ rt.pendingRefine=true; extendRealtimePv();
           if(!rt.extending&&rt.pendingRefine&&!rtPaused){
@@ -1247,7 +1283,9 @@ function startRealtimeSearch(){
   if(nodes<=0){ rt.done=true; rt.mateRefining=false; syncRealtimeUI();
     extendRealtimePv(); return; }
   const startDepth=rt.mateRefining?
-    Math.min(99,Math.max((rt.depth||0)+1,(rt.refineDepth||0)+1)):1;
+    Math.min(99,Math.max((rt.depth||0)+1,(rt.refineDepth||0)+1)):
+    (rt.seedDepth||1);
+  rt.seedDepth=null;
   if(rt.mateRefining) rt.refineDepth=startDepth;
   rt.started=true;
   const key=rt.key;
@@ -1615,10 +1653,17 @@ function engineAnalyzeMoves(moves,budget,kind,rule,timeoutMs,opts){
 // The tightest mate record is kept; display never regresses.
 async function analyzeMovesMateRefining(moves,budget,kind,rule,shouldContinue){
   let spent=0,depth=0,best=null,wallMs=0;
+  // History: an own record in this orientation means the table
+  // already holds that work; start at its depth and search the
+  // budget on top instead of re-deriving the same result.
+  const hist=cachedSearchResult(moves,0);
+  const histBudget=(hist&&hist.historyMatch)?
+    (hist.historyBudget||0):0;
+  const histDepth=histBudget&&hist.search.depth?hist.search.depth:1;
   while(true){
     const chunk=Math.max(0,budget-spent);
     if(chunk<=0) break;
-    const startDepth=best?Math.min(99,depth+1):1;
+    const startDepth=best?Math.min(99,depth+1):histDepth;
     const r=await engineAnalyzeMoves(moves,chunk,kind,rule,null,{startDepth});
     if(r.interrupted) return best?{search:best,wallMs,spent,interrupted:true}:null;
     wallMs+=r.wallMs||0;
@@ -1630,7 +1675,7 @@ async function analyzeMovesMateRefining(moves,budget,kind,rule,shouldContinue){
     const nMate=ne&&(ne.kind==='mate'||ne.kind==='mated');
     if(!best||!bMate||(nMate&&ne.plies<be.plies)) best=search;
     best={...best,depth,totalNodes:spent};
-    cacheSearchResult(moves,best,budget);
+    cacheSearchResult(moves,best,histBudget+budget);
     const ev=best.bestEval;
     const pvWin=best.bestPv&&best.bestPv.length&&
       pvEndsInWin(moves.length,best.bestPv);
@@ -2431,7 +2476,7 @@ if($('editorAnalyze'))$('editorAnalyze').onclick=async()=>{
  const moves=Features.stonesToMoves(o.blacks,o.whites);
  if(moves&&(moves.length%2===0)===(o.side==='black')){
   const cached=cachedSearchResult(moves,0);
-  if(cached&&cached.budget>=budget)search=cached.search;
+  if(cached&&Reuse.isMate(cached.search.bestEval))search=cached.search;
   else{const out=await analyzeMovesMateRefining(moves,budget,'analyze',o.rule,null);
    search=out&&out.search;}
  }else{
@@ -2476,7 +2521,8 @@ if($('hintBtn'))$('hintBtn').onclick=async()=>{
  if(info)info.textContent='ヒントを調べている（'+fmtBudget(budget)+'局面）…';
  let entry=anaCache.get(anaKey(i,budget));
  if(!entry){const cached=cachedSearchResult(state.moves,0);
-  if(cached&&cached.budget>=budget)entry={search:cached.search,budget};
+  if(cached&&Reuse.isMate(cached.search.bestEval))
+   entry={search:cached.search,budget};
   else entry=await analyzePosition(i,budget);}
  if(!entry||!entry.search.bestMove){if(info)info.textContent='ヒントを調べられなかった。';return;}
  const s=entry.search;

@@ -1,8 +1,14 @@
 // 3.8 Reuse of past computation: symmetry-canonical position
-// records and instant play from a sufficient record. Saved nodes
-// are not reinvested beyond the set budget (user decision
-// 2026-12-27: the set node count is the upper bound; saving
-// search simply plays sooner).
+// records. Direction corrected by the user 2026-12-29: do not
+// play a provisional best move from a past result alone; use the
+// computation history (the persistent transposition table) to
+// skip the already-computed part and search deeper from the
+// start. Time is not essential, so a non-mate record never plays
+// instantly: the full set budget is searched on top of the
+// history. The budget means nodes newly searched at this
+// position; the history makes the result effectively deeper.
+// Only a proven mate plays instantly (searching deeper cannot
+// change the outcome).
 // GPL-3.0-or-later.
 (function (root) {
   'use strict';
@@ -56,29 +62,25 @@
   function isMate(ev){ return !!ev&&(ev.kind==='mate'||ev.kind==='mated'); }
   // Decide how a record serves a play move at the given budget.
   // Returns one of:
-  //  {action:'instant', saved}  play the record's move, search 0
-  //  {action:'topup', nodes, saved}  search only the shortfall
-  //  {action:'search', nodes}  record missing/insufficient: full
-  // A proven mate (either side: winning move, or the slowest loss)
-  // is instant at any budget: searching again cannot change the
-  // outcome, only waste the time. A non-mate record computed at
-  // >= budget is at least as strong as the search it replaces.
-  // A partial user record tops up by the shortfall: the engine's
-  // transposition table persists, so the top-up search continues
-  // from the earlier work instead of starting cold. A partial
-  // bundled record has no matching table here, so topping it up
-  // could play weaker than a fresh full-budget search; it is only
-  // used instantly (when sufficient) and otherwise ignored.
+  //  {action:'instant', mate:true}  proven mate: play it, search 0
+  //  {action:'search', nodes, history, recordBudget}
+  //      search the full budget; history=true when the record is
+  //      the user's own computation in this board orientation, so
+  //      the live transposition table holds that work and the new
+  //      search skips it and goes deeper (measured 2026-12-29:
+  //      warm 2M history + 2M new reached depth 20, vs depth 18
+  //      cold 2M and depth 20 cold 5M). A bundled record has no
+  //      matching table here, so it is not history: its best move
+  //      is never played as-is, the position is searched fresh.
   function decide(record,budget){
     if(!record||!record.search||!record.search.bestMove)
-      return {action:'search',nodes:budget,saved:0};
+      return {action:'search',nodes:budget,history:false,recordBudget:0};
     const ev=record.search.bestEval;
-    if(isMate(ev)) return {action:'instant',saved:budget,mate:true};
-    const rb=record.budget||0;
-    if(rb>=budget) return {action:'instant',saved:budget,mate:false};
-    if(rb>0&&record.source!=='bundled')
-      return {action:'topup',nodes:budget-rb,saved:rb,mate:false};
-    return {action:'search',nodes:budget,saved:0};
+    if(isMate(ev)) return {action:'instant',mate:true,
+      recordBudget:record.budget||0};
+    const history=(record.historyBudget||0)>0&&!!record.historyMatch;
+    return {action:'search',nodes:budget,history,
+      recordBudget:history?(record.historyBudget||0):0};
   }
   // Record value for eviction: proven mates first (they end games
   // instantly and are hardest to recompute), then larger budgets.
@@ -111,17 +113,29 @@
     if(old){
       const oe=old.search&&old.search.bestEval;
       const ne=entry.search&&entry.search.bestEval;
-      if(isMate(oe)&&!isMate(ne)) return false;
+      // History (own computation in a known orientation, held in
+      // the transposition table) is tracked separately from the
+      // record's search: a deep bundled record must not block a
+      // shallower own search from registering its history, and
+      // vice versa. Keep whichever history is larger.
+      const hist=(entry.historyBudget||0)>=(old.historyBudget||0)?
+        {histT:entry.histT,historyBudget:entry.historyBudget||0}:
+        {histT:old.histT,historyBudget:old.historyBudget||0};
+      const keep=()=>{ map.set(key,Object.assign({},old,hist));
+        return true; };
+      if(isMate(oe)&&!isMate(ne)) return keep();
       if(isMate(oe)&&isMate(ne)){
-        if(oe.kind==='mate'&&ne.kind!=='mate') return false;
+        if(oe.kind==='mate'&&ne.kind!=='mate') return keep();
         if(oe.kind===ne.kind){
           // Winning: fewer plies is tighter. Losing: more plies
           // (slowest loss) is better for the side to move.
-          if(oe.kind==='mate'&&ne.plies>=oe.plies) return false;
-          if(oe.kind==='mated'&&ne.plies<=oe.plies) return false;
+          if(oe.kind==='mate'&&ne.plies>=oe.plies) return keep();
+          if(oe.kind==='mated'&&ne.plies<=oe.plies) return keep();
         }
       }
-      if(!isMate(ne)&&(old.budget||0)>=(entry.budget||0)) return false;
+      if(!isMate(ne)&&(old.budget||0)>=(entry.budget||0)) return keep();
+      map.set(key,Object.assign({},entry,hist));
+      return true;
     }
     map.set(key,entry);
     return true;
