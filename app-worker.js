@@ -36,44 +36,198 @@ async function init(){
   postMessage({type:'ready',initMs:Math.round(performance.now()-t0)});
 }
 init().catch(e=>postMessage({type:'error',message:String(e&&e.message||e)}));
-// 3.9: past-computation database. One file holds the bundled opening
-// records plus everything this browser has searched since (play at any
-// budget, opening, analysis, realtime, hint, pondering, editor): the
-// engine writes records during every search and queries them in the
-// first 6 plies, skipping already-computed parts to read deeper.
-// The set budget still counts newly searched nodes only. A missing or
-// broken file never stops play: the search simply runs without records.
-const DB_CAP_BYTES=16*1024*1024;
-function pruneDB(buf){
-  if(buf.length<=DB_CAP_BYTES) return buf;
+// 3.9/3.10: past-computation database. One file holds the bundled
+// opening records, the aggregated records published as chunks
+// (records-manifest.json + records-000.db ..., raw YixinDB, depth>=15
+// plus determined labels), and everything this browser has searched
+// since (play at any budget, opening, analysis, realtime, hint,
+// pondering, editor): the engine writes records during every search
+// and queries them in the first 6 plies, skipping already-computed
+// parts to read deeper. The set budget still counts newly searched
+// nodes only. A missing or broken file never stops play: the search
+// simply runs without records. A failed manifest/chunk fetch or merge
+// likewise keeps the records already at hand; only a broken saved
+// file itself reseeds from the bundled records.
+//
+// Size is managed by the depth bar, not a hard cap (the old 16MB cap
+// is gone). The file may grow past the old cap as aggregated chunks
+// accumulate; only when it passes DB_SOFT_LIMIT_BYTES do we prune,
+// raising the kept-depth bar 15 -> 18 -> ... (determined labels are
+// always kept, even if they alone pass the limit). The 32MB figure:
+// the aggregated set is estimated at ~11MB (depth>=15, 3.10 report)
+// and the bundled raw file is ~2.9MB, so normal use stays well under
+// it; beyond it, engine load time and merge memory grow with the
+// file, and iPhone Safari may evict the whole IndexedDB store under
+// quota pressure (the same reason posCache is capped in app.js).
+// iPhone load time/memory is unmeasured, so revisit this number
+// after a real-device check. Same note sits by renderDbNote in app.js.
+const DB_SOFT_LIMIT_BYTES=32*1024*1024;
+// Compatibility epochs of this build (db-version-design.md). Records
+// computed under another eval_epoch must not cut the search (their
+// values/depths use an old scale); determined labels (w/l/d) may
+// still be merged while label_epoch matches, because a proof does
+// not depend on the evaluation scale. Bump eval_epoch when weights
+// or search change the value scale, label_epoch only when a fix
+// makes old proofs themselves doubtful. Provenance (engine/weights
+// in the manifest) is recorded but never used for this judgement.
+const CURRENT_EVAL_EPOCH=1;
+const CURRENT_LABEL_EPOCH=1;
+// Magnitude of VALUE_MATE_FROM_DATABASE in Rapfi (types.h): a label
+// carried across epochs keeps only its direction, at this value.
+const LABEL_MATE_VALUE=29500;
+function recScore(rec){
+  // Same choice rule as db-prototype/merge_db.py score(): determined
+  // label first, then depth with exact-bound bias +4 (mirrors
+  // Rapfi's overwrite_exact_bias default).
+  if(!rec||rec.length<5) return [-1,-1];
+  const label=String.fromCharCode(rec[0]);
+  const v=new DataView(rec.buffer,rec.byteOffset,rec.byteLength)
+    .getInt16(3,true);
+  const depth=v>>2, bound=v&3;
+  return [('wld'.includes(label)?1:0), depth+(bound===3?4:0)];
+}
+function scoreBetter(a,b){ return a[0]>b[0]||(a[0]===b[0]&&a[1]>b[1]); }
+function keyToString(key){
+  let s='';
+  for(let i=0;i<key.length;i+=8192)
+    s+=String.fromCharCode.apply(null,key.subarray(i,i+8192));
+  return s;
+}
+const META_KEY='\0\0\0';
+function parseRawDB(buf){
   // Raw YixinDB: u32 count, then (u16 keyLen, key, u16 recLen, rec).
-  // rec[0]=label, i16 at rec+3 = depth<<2|bound. Over the cap, keep
-  // determined labels and deeper records first (same rule that made
-  // the bundled file), raising the depth bar until it fits.
+  // Returns a Map keyString -> rec, metadata record dropped, or null
+  // if the walk does not end exactly at EOF. Duplicate keys keep the
+  // better record.
   try{
+    if(!buf||buf.length<4) return null;
     const dv=new DataView(buf.buffer,buf.byteOffset,buf.byteLength);
-    const n=dv.getUint32(0,true); let off=4; const recs=[];
-    for(let i=0;i<n;i++){ const klen=dv.getUint16(off,true); off+=2;
+    const n=dv.getUint32(0,true);
+    if(n>4000000) return null;
+    let off=4; const map=new Map();
+    for(let i=0;i<n;i++){
+      const klen=dv.getUint16(off,true); off+=2;
       const key=buf.subarray(off,off+klen); off+=klen;
       const rlen=dv.getUint16(off,true); off+=2;
       const rec=buf.subarray(off,off+rlen); off+=rlen;
-      recs.push([key,rec]); }
-    if(off!==buf.length) return null;
-    for(const minDepth of [15,18,21,24,27,30]){
-      const keep=recs.filter(([k,r])=>r.length>=5&&
-        ('wld'.includes(String.fromCharCode(r[0]))||
-         (new DataView(r.buffer,r.byteOffset,r.byteLength).getInt16(3,true)>>2)>=minDepth));
-      let size=4; for(const [k,r] of keep) size+=4+k.length+r.length;
-      if(size>DB_CAP_BYTES&&minDepth<30) continue;
-      const out=new Uint8Array(size); const odv=new DataView(out.buffer);
-      odv.setUint32(0,keep.length,true); let o=4;
-      for(const [k,r] of keep){ odv.setUint16(o,k.length,true); o+=2;
-        out.set(k,o); o+=k.length; odv.setUint16(o,r.length,true); o+=2;
-        out.set(r,o); o+=r.length; }
-      return out;
+      if(off>buf.length) return null;
+      const ks=keyToString(key);
+      if(ks===META_KEY) continue;
+      const old=map.get(ks);
+      if(!old||scoreBetter(recScore(rec),recScore(old))) map.set(ks,rec);
     }
-  }catch(e){}
+    return off===buf.length?map:null;
+  }catch(e){ return null; }
+}
+function serializeRawDB(map){
+  const metaRec=new Uint8Array(5+15);
+  metaRec.set([0x63,0x68,0x61,0x72,0x73,0x65,0x74,0x3d,0x22,0x55,0x54,
+    0x46,0x2d,0x38,0x22],5); // charset="UTF-8"
+  let size=4+2+3+2+metaRec.length;
+  for(const [ks,rec] of map) size+=4+ks.length+rec.length;
+  const out=new Uint8Array(size); const dv=new DataView(out.buffer);
+  dv.setUint32(0,map.size+1,true); let o=4;
+  const put=(ks,rec)=>{
+    dv.setUint16(o,ks.length,true); o+=2;
+    for(let i=0;i<ks.length;i++) out[o+i]=ks.charCodeAt(i);
+    o+=ks.length;
+    dv.setUint16(o,rec.length,true); o+=2;
+    out.set(rec,o); o+=rec.length;
+  };
+  put(META_KEY,metaRec);
+  for(const ks of [...map.keys()].sort()) put(ks,map.get(ks));
+  return out;
+}
+function isDeterminedLabel(rec){
+  return !!rec&&rec.length>=5&&'wld'.includes(String.fromCharCode(rec[0]));
+}
+function normalizeLabelRecord(rec){
+  // A determined label from another eval epoch: keep the direction
+  // only. The mate distance and depth are old-scale values, so the
+  // value becomes the fixed database-mate magnitude (sign as stored:
+  // 'w' records store a negative mate value, 'l' a positive one,
+  // matching the bundled file) and the depth becomes 0 with the
+  // label's bound (upper for 'w', lower for 'l', exact for 'd').
+  // Label cuts do not depend on depth, so this loses no proof.
+  // Any text part is dropped with the old provenance.
+  const label=String.fromCharCode(rec[0]);
+  const out=new Uint8Array(5); out[0]=rec[0];
+  const value=label==='w'?-LABEL_MATE_VALUE:
+    label==='l'?LABEL_MATE_VALUE:0;
+  const bound=label==='w'?1:label==='l'?2:3;
+  const dv=new DataView(out.buffer);
+  dv.setInt16(1,value,true); dv.setInt16(3,bound,true);
+  return out;
+}
+function filterRecordMap(map,{keepPlain,keepLabels,normalizeLabels}){
+  const out=new Map();
+  for(const [ks,rec] of map){
+    if(isDeterminedLabel(rec)){
+      if(keepLabels) out.set(ks,normalizeLabels?
+        normalizeLabelRecord(rec):rec);
+    }else if(keepPlain) out.set(ks,rec);
+  }
+  return out;
+}
+function mergeRecordMaps(base,chunkMaps,modes){
+  // Fold chunk records into the user's accumulation. Nothing is
+  // removed: a chunk record replaces an existing one only when it is
+  // strictly better (label, then depth+exact bias); ties keep the
+  // record already here, so the user's own records survive.
+  // modes[i] is the epoch judgement for chunk i: 'full' merges
+  // everything, 'labels-only' merges determined labels only
+  // (normalised, see above), 'none' merges nothing (the labels
+  // themselves are from another label_epoch).
+  chunkMaps.forEach((chunk,i)=>{
+    const mode=modes?modes[i]:'full';
+    if(mode==='none') return;
+    for(const [ks,rec0] of chunk){
+      if(mode==='labels-only'&&!isDeterminedLabel(rec0)) continue;
+      const rec=mode==='labels-only'?normalizeLabelRecord(rec0):rec0;
+      const old=base.get(ks);
+      if(!old||scoreBetter(recScore(rec),recScore(old))) base.set(ks,rec);
+    }
+  });
+  return base;
+}
+function pruneDB(buf,limit){
+  const cap=limit||DB_SOFT_LIMIT_BYTES;
+  if(buf.length<=cap) return buf;
+  const map=parseRawDB(buf);
+  if(!map) return null;
+  // Over the soft limit only: raise the depth bar until it fits.
+  // Determined labels stay at every bar; if even the deepest bar
+  // does not fit, that result is kept as is (no hard cap).
+  for(const minDepth of [15,18,21,24,27,30,33,36,39,42,45]){
+    const keep=new Map();
+    for(const [ks,rec] of map){
+      if(rec.length<5) continue;
+      const label=String.fromCharCode(rec[0]);
+      const depth=new DataView(rec.buffer,rec.byteOffset,rec.byteLength)
+        .getInt16(3,true)>>2;
+      if('wld'.includes(label)||depth>=minDepth) keep.set(ks,rec);
+    }
+    const out=serializeRawDB(keep);
+    if(out.length<=cap||minDepth===45) return out;
+  }
   return null;
+}
+function walkRawDB(buf){
+  // Walk-only check (no Map built): the record walk must end
+  // exactly at EOF. Returns the header count, or -1 when broken.
+  try{
+    if(!buf||buf.length<4) return -1;
+    const dv=new DataView(buf.buffer,buf.byteOffset,buf.byteLength);
+    const n=dv.getUint32(0,true);
+    if(n>4000000) return -1;
+    let off=4;
+    for(let i=0;i<n;i++){
+      const klen=dv.getUint16(off,true); off+=2+klen;
+      const rlen=dv.getUint16(off,true); off+=2+rlen;
+      if(off>buf.length) return -1;
+    }
+    return off===buf.length?n:-1;
+  }catch(e){ return -1; }
 }
 function validDB(buf){
   // A garbage file made the engine spend 174s "loading" 0 records
@@ -81,62 +235,493 @@ function validDB(buf){
   if(!buf||buf.length<8) return false;
   if(buf[0]===0x04&&buf[1]===0x22&&buf[2]===0x4d&&buf[3]===0x18)
     return true; // LZ4 frame (the bundled file)
-  try{ // raw format: walk the records, must end exactly at EOF
-    const dv=new DataView(buf.buffer,buf.byteOffset,buf.byteLength);
-    const n=dv.getUint32(0,true);
-    if(!n||n>4000000) return false;
-    let off=4;
-    for(let i=0;i<n;i++){ const klen=dv.getUint16(off,true); off+=2+klen;
-      const rlen=dv.getUint16(off,true); off+=2+rlen;
-      if(off>buf.length) return false; }
-    return off===buf.length;
-  }catch(e){ return false; }
+  return walkRawDB(buf)>=0;
 }
-async function setupDB(userBytes){
+function isRawDB(buf){
+  // Aggregated chunks and the user's saved file are raw format; only
+  // the bundled seed is LZ4. A chunk that is not raw is not used.
+  return !!buf&&buf.length>=8&&
+    !(buf[0]===0x04&&buf[1]===0x22&&buf[2]===0x4d&&buf[3]===0x18)&&
+    walkRawDB(buf)>=0;
+}
+function isLZ4Frame(buf){
+  return !!buf&&buf.length>=4&&buf[0]===0x04&&buf[1]===0x22&&
+    buf[2]===0x4d&&buf[3]===0x18;
+}
+function decompressLZ4Frame(buf){
+  // Minimal LZ4 frame decoder for the bundled seed. The engine
+  // opens the LZ4 file but YXSAVEDATABASE writes nothing while the
+  // records are unchanged (not dirty), so the seed cannot be turned
+  // into raw records through the engine before the first search;
+  // merging chunks into it (first load, after clear) needs the raw
+  // bytes here. Shipping the seed raw instead would grow it from
+  // 1,190,489 to 2,899,517 bytes for every first load. Returns the
+  // decompressed bytes, or null on any format violation; callers
+  // then keep the records already open, exactly as before.
+  // Blocks may reference the previous 64KB (the bundled frame does
+  // not set block independence), so decode into one growing buffer.
+  try{
+    if(!isLZ4Frame(buf)||buf.length<7) return null;
+    const flg=buf[4], bd=buf[5];
+    if((flg>>6)!==1||(flg&0x02)) return null; // version, reserved bit
+    const blockChecksum=!!(flg&0x10), hasContentSize=!!(flg&0x08);
+    const contentChecksum=!!(flg&0x04), hasDictId=!!(flg&0x01);
+    const maxBlock=[0,0,0,0,65536,262144,1048576,4194304][(bd>>4)&7];
+    if(!maxBlock||(bd&0x8f)) return null;
+    let off=6, contentSize=-1;
+    if(hasContentSize){
+      if(off+8>buf.length) return null;
+      const dv=new DataView(buf.buffer,buf.byteOffset,buf.byteLength);
+      const lo=dv.getUint32(off,true), hi=dv.getUint32(off+4,true);
+      if(hi) return null; // far past any record file we accept
+      contentSize=lo; off+=8;
+      if(contentSize>256*1024*1024) return null;
+    }
+    if(hasDictId) off+=4;
+    off+=1; // header checksum byte (structure is validated below)
+    let out=new Uint8Array(contentSize>0?contentSize:65536);
+    let outLen=0;
+    const ensure=n=>{
+      if(outLen+n<=out.length) return true;
+      if(outLen+n>256*1024*1024) return false;
+      let cap=out.length;
+      while(cap<outLen+n) cap*=2;
+      const next=new Uint8Array(cap); next.set(out.subarray(0,outLen));
+      out=next; return true;
+    };
+    for(;;){
+      if(off+4>buf.length) return null;
+      const dv=new DataView(buf.buffer,buf.byteOffset,buf.byteLength);
+      const sizeField=dv.getUint32(off,true); off+=4;
+      if(sizeField===0) break; // end mark
+      const uncompressed=!!(sizeField&0x80000000);
+      const blockSize=sizeField&0x7fffffff;
+      if(blockSize>maxBlock||off+blockSize>buf.length) return null;
+      const blockEnd=off+blockSize;
+      const blockStartLen=outLen;
+      if(uncompressed){
+        if(!ensure(blockSize)) return null;
+        out.set(buf.subarray(off,blockEnd),outLen); outLen+=blockSize;
+        off=blockEnd;
+      }else{
+        while(off<blockEnd){
+          const token=buf[off++];
+          let litLen=token>>4;
+          if(litLen===15){
+            let b; do{ if(off>=blockEnd) return null;
+              b=buf[off++]; litLen+=b; }while(b===255);
+          }
+          if(off+litLen>blockEnd||!ensure(litLen)) return null;
+          out.set(buf.subarray(off,off+litLen),outLen);
+          outLen+=litLen; off+=litLen;
+          if(off===blockEnd) break; // last sequence: literals only
+          if(off+2>blockEnd) return null;
+          const offset=buf[off]|(buf[off+1]<<8); off+=2;
+          if(offset===0||offset>outLen) return null;
+          let matchLen=token&15;
+          if(matchLen===15){
+            let b; do{ if(off>=blockEnd) return null;
+              b=buf[off++]; matchLen+=b; }while(b===255);
+          }
+          matchLen+=4;
+          if(!ensure(matchLen)) return null;
+          if(offset>=matchLen){
+            out.set(out.subarray(outLen-offset,outLen-offset+matchLen),
+              outLen);
+            outLen+=matchLen;
+          }else{ // overlapping match repeats the last bytes
+            let from=outLen-offset;
+            for(let i=0;i<matchLen;i++) out[outLen++]=out[from++];
+          }
+        }
+        if(off!==blockEnd) return null;
+      }
+      if(outLen-blockStartLen>maxBlock) return null;
+      if(blockChecksum){ off+=4; if(off>buf.length) return null; }
+    }
+    if(contentChecksum) off+=4;
+    if(off!==buf.length) return null;
+    if(contentSize>=0&&outLen!==contentSize) return null;
+    return out.slice(0,outLen);
+  }catch(e){ return null; }
+}
+function rawDBBytes(buf){
+  // Raw bytes for a record file in either form, validated by the
+  // record walk; null when neither form checks out.
+  if(!buf) return null;
+  if(isLZ4Frame(buf)){
+    const raw=decompressLZ4Frame(buf);
+    return raw&&walkRawDB(raw)>=0?raw:null;
+  }
+  return isRawDB(buf)?buf:null;
+}
+function openDB(bytes){
+  // Hand one file to the engine; returns the record count it loaded
+  // (0 when it loaded nothing). Caller owns dbEnabled.
+  try{mod.sendCommand('INFO usedatabase 0');}catch(e){}
+  try{mod.FS_unlink('/rapfi.db');}catch(e){}
+  mod.FS_createDataFile('/','rapfi.db',bytes,true,true);
+  lines=[]; mod.sendCommand('START 15');
+  mod.sendCommand('INFO usedatabase 1');
+  mod.sendCommand('INFO database_readonly 0');
+  const m=/Loaded Yixin database \((\d+) records\)/.exec(lines.join('\n'));
+  return m?+m[1]:0;
+}
+function dumpRawDB(){
+  // The engine's own save is raw format once a search has changed
+  // the records; while unchanged it writes nothing and the file
+  // stays as opened (LZ4 for the bundled seed), so convert through
+  // rawDBBytes either way.
+  try{
+    lines=[]; mod.sendCommand('YXSAVEDATABASE');
+    return rawDBBytes(mod.FS.readFile('/rapfi.db'));
+  }catch(e){ return null; }
+}
+function epochField(v,fallback){
+  // Absent epoch (manifests from before epoch fields existed) means
+  // the current epoch: the old behaviour, merge everything. A
+  // present but malformed epoch invalidates the manifest instead of
+  // guessing which records are safe to cut with.
+  if(v===undefined) return fallback;
+  return Number.isInteger(v)&&v>0?v:null;
+}
+function provenanceField(v){
+  // engine/weights provenance: recorded beside the accumulation,
+  // never used for compatibility. Absent is fine (null); a malformed
+  // shape invalidates the manifest rather than storing nonsense.
+  if(v===undefined) return null;
+  if(!v||typeof v!=='object'||Array.isArray(v)) return undefined;
+  for(const k of ['name','version','commit','patches'])
+    if(v[k]!==undefined&&typeof v[k]!=='string') return undefined;
+  if(v.sha256!==undefined&&
+     (typeof v.sha256!=='string'||!/^[0-9a-f]{64}$/i.test(v.sha256)))
+    return undefined;
+  return v;
+}
+function validateManifest(m){
+  if(!m||typeof m!=='object') return null;
+  if(typeof m.version!=='string'&&typeof m.version!=='number') return null;
+  const version=String(m.version);
+  if(!version||!Array.isArray(m.chunks)) return null;
+  const evalEpoch=epochField(m.eval_epoch,CURRENT_EVAL_EPOCH);
+  const labelEpoch=epochField(m.label_epoch,CURRENT_LABEL_EPOCH);
+  const engine=provenanceField(m.engine);
+  const weights=provenanceField(m.weights);
+  if(evalEpoch===null||labelEpoch===null||
+     engine===undefined||weights===undefined) return null;
+  const chunks=[];
+  for(const c of m.chunks){
+    if(!c||typeof c.file!=='string'||!/^records-\d+\.db$/.test(c.file))
+      return null;
+    if(!Number.isInteger(c.records)||c.records<0) return null;
+    if(!Number.isInteger(c.bytes)||c.bytes<=0) return null;
+    if(typeof c.sha256!=='string'||!/^[0-9a-f]{64}$/i.test(c.sha256))
+      return null;
+    // A chunk may override the manifest epochs/provenance (one chunk
+    // never mixes epochs); absent fields inherit the manifest's.
+    const ce=epochField(c.eval_epoch,evalEpoch);
+    const cl=epochField(c.label_epoch,labelEpoch);
+    const cEngine=c.engine===undefined?engine:provenanceField(c.engine);
+    const cWeights=c.weights===undefined?weights:
+      provenanceField(c.weights);
+    if(ce===null||cl===null||cEngine===undefined||cWeights===undefined)
+      return null;
+    chunks.push({file:c.file,records:c.records,bytes:c.bytes,
+      sha256:c.sha256,eval_epoch:ce,label_epoch:cl,
+      engine:cEngine,weights:cWeights});
+  }
+  return {version,chunks,engine,weights,
+    eval_epoch:evalEpoch,label_epoch:labelEpoch};
+}
+function chunkMergeMode(chunk){
+  if(chunk.label_epoch!==CURRENT_LABEL_EPOCH) return 'none';
+  if(chunk.eval_epoch!==CURRENT_EVAL_EPOCH) return 'labels-only';
+  return 'full';
+}
+function manifestMergeMode(manifest){
+  // Overall mode recorded beside the accumulation: 'labels-only'
+  // whenever any chunk could not be merged in full, so that the
+  // same version is merged again in full once this build's epochs
+  // catch up with the manifest's.
+  return manifest.chunks.every(c=>chunkMergeMode(c)==='full')?
+    'full':'labels-only';
+}
+async function fetchManifest(){
+  try{
+    // The manifest decides whether chunks are read at all, so never
+    // take it from cache: no-store plus a cache-busting query (a CDN
+    // may ignore the request directive).
+    const r=await fetch('records-manifest.json?t='+Date.now(),
+      {cache:'no-store'});
+    if(!r.ok) return null;
+    return validateManifest(await r.json());
+  }catch(e){ return null; }
+}
+async function sha256Hex(buf){
+  const digest=await crypto.subtle.digest('SHA-256',buf);
+  return [...new Uint8Array(digest)]
+    .map(b=>b.toString(16).padStart(2,'0')).join('');
+}
+async function fetchChunks(manifest){
+  // Every chunk must match the manifest (bytes, sha256, record
+  // count) and pass the raw-format walk; any failure aborts the
+  // whole merge and the current records stay in use.
+  const maps=[];
+  for(const c of manifest.chunks){
+    // Chunk file names are reused across versions, so key the URL
+    // by version; the sha256 check catches anything stale anyway.
+    const r=await fetch(c.file+'?v='+encodeURIComponent(manifest.version),
+      {cache:'no-store'});
+    if(!r.ok) throw new Error('chunk fetch '+c.file);
+    const buf=new Uint8Array(await r.arrayBuffer());
+    if(buf.length!==c.bytes) throw new Error('chunk bytes '+c.file);
+    if(await sha256Hex(buf)!==c.sha256.toLowerCase())
+      throw new Error('chunk sha256 '+c.file);
+    if(!isRawDB(buf)) throw new Error('chunk format '+c.file);
+    const map=parseRawDB(buf);
+    if(!map||map.size!==c.records) throw new Error('chunk records '+c.file);
+    maps.push(map);
+  }
+  return maps;
+}
+function normalizeSavedMeta(savedMeta,savedVersion){
+  // The side record kept in IndexedDB beside the accumulation file:
+  // which manifest version was merged, in which mode, the epochs the
+  // accumulation itself belongs to, and the provenance of the merged
+  // chunks. A bare saved version (from before side records existed)
+  // is a full merge under the current epochs: everything saved so
+  // far was computed by this engine/weights generation.
+  const meta=savedMeta&&typeof savedMeta==='object'?savedMeta:null;
+  const version=meta&&'merged_version' in meta?
+    (meta.merged_version!=null?String(meta.merged_version):null):
+    savedVersion!=null?String(savedVersion):null;
+  const epoch=(v,fallback)=>Number.isInteger(v)&&v>0?v:fallback;
+  return {
+    merged_version:version,
+    merged_mode:meta&&meta.merged_mode==='labels-only'?
+      'labels-only':'full',
+    eval_epoch:epoch(meta&&meta.eval_epoch,CURRENT_EVAL_EPOCH),
+    label_epoch:epoch(meta&&meta.label_epoch,CURRENT_LABEL_EPOCH),
+    engine:meta&&meta.engine!==undefined?meta.engine:null,
+    weights:meta&&meta.weights!==undefined?meta.weights:null,
+    hasSideRecord:!!meta,
+  };
+}
+function makeSideRecord(version,mode,manifest,saved){
+  // eval_epoch/label_epoch describe the accumulation file itself
+  // (current, once any conversion/merge here has run);
+  // merged_*_epoch and engine/weights describe the chunks that were
+  // merged in, so a later build can tell what is already inside.
+  return {
+    merged_version:version,
+    merged_mode:mode,
+    eval_epoch:CURRENT_EVAL_EPOCH,
+    label_epoch:CURRENT_LABEL_EPOCH,
+    merged_eval_epoch:manifest?manifest.eval_epoch:null,
+    merged_label_epoch:manifest?manifest.label_epoch:null,
+    engine:manifest?manifest.engine:(saved?saved.engine:null),
+    weights:manifest?manifest.weights:(saved?saved.weights:null),
+  };
+}
+let dbSetupPromise=null;
+function flushQueued(){
+  if(!ttReady||dbSetupPromise) return;
+  const q=queued; queued=[]; q.forEach(runSearch);
+}
+function startSetupDB(userBytes,savedVersion,savedMeta){
+  // Searches queue behind setup (the loadTT wait), so no search
+  // starts before a merge has finished and the merged file is open.
+  const p=setupDB(userBytes,savedVersion,savedMeta).catch(()=>{});
+  dbSetupPromise=p;
+  p.then(()=>{ if(dbSetupPromise===p) dbSetupPromise=null; flushQueued(); });
+  return p;
+}
+async function fetchBundled(){
+  try{ const r=await fetch('rapfi-records.db?v=1');
+    if(r.ok) return new Uint8Array(await r.arrayBuffer());
+  }catch(e){}
+  return null;
+}
+async function setupDB(userBytes,savedVersion,savedMeta){
   dbEnabled=false;
   let bytes=userBytes&&(userBytes.length||userBytes.byteLength)?
     new Uint8Array(userBytes):null;
   if(bytes&&!validDB(bytes)) bytes=null; // broken saved file: reseed
   let source=bytes?'saved':'bundled';
-  if(!bytes){
-    try{ const r=await fetch('rapfi-records.db?v=1');
-      if(r.ok) bytes=new Uint8Array(await r.arrayBuffer());
-    }catch(e){}
+  if(!bytes) bytes=await fetchBundled();
+  const saved=normalizeSavedMeta(savedMeta,savedVersion);
+  // A reseeded bundled file contains no aggregated records yet, even
+  // if a version was saved before the saved file broke; only a saved
+  // accumulation can already hold the merged version.
+  let mergedVersion=source==='saved'?saved.merged_version:null;
+  let mergedMode=source==='saved'?saved.merged_mode:'full';
+  let records=0, aggregated=!!mergedVersion;
+  let saveBytes=null, saveMeta=null, mergeError=null;
+  let conversionFailed=false;
+  // Epoch conversion of a saved accumulation from another generation
+  // (first start after an engine/weights update): plain records of
+  // another eval_epoch must not cut this build's search, and labels
+  // of another label_epoch must not be trusted as proofs. What may
+  // stay, stays (labels normalised when their epoch differs); the
+  // converted file replaces the accumulation. If conversion itself
+  // fails, play without records and leave the saved file untouched
+  // for a retry next start, rather than cutting with old values.
+  if(source==='saved'&&bytes&&
+     (saved.eval_epoch!==CURRENT_EVAL_EPOCH||
+      saved.label_epoch!==CURRENT_LABEL_EPOCH)){
+    const raw=rawDBBytes(bytes);
+    const map=raw?parseRawDB(raw):null;
+    if(!map){
+      conversionFailed=true;
+      mergeError='epoch conversion failed';
+    }else{
+      const keepPlain=saved.eval_epoch===CURRENT_EVAL_EPOCH;
+      const converted=filterRecordMap(map,{
+        keepPlain,
+        keepLabels:saved.label_epoch===CURRENT_LABEL_EPOCH,
+        normalizeLabels:!keepPlain,
+      });
+      if(converted.size===0){
+        // Nothing usable is left: reseed from the bundled records
+        // (this build's generation) and merge the chunks afresh.
+        bytes=await fetchBundled();
+        source='bundled'; mergedVersion=null; mergedMode='full';
+        aggregated=false;
+        const rawBundled=bytes?rawDBBytes(bytes):null;
+        if(rawBundled){
+          saveBytes=rawBundled.slice();
+          saveMeta=makeSideRecord(null,'full',null,saved);
+        }
+      }else{
+        bytes=serializeRawDB(converted);
+        saveBytes=bytes.slice();
+        // The plain part of any earlier merge is gone; a manifest of
+        // the same version that this build can merge in full must
+        // be merged again, which 'labels-only' records.
+        mergedMode='labels-only';
+        saveMeta=makeSideRecord(mergedVersion,mergedMode,null,saved);
+      }
+    }
   }
-  if(!bytes||!validDB(bytes)){ postMessage({type:'dbLoaded',ok:false}); return; }
-  try{
-    try{mod.FS_unlink('/rapfi.db');}catch(e){}
-    mod.FS_createDataFile('/','rapfi.db',bytes,true,true);
-    lines=[]; mod.sendCommand('START 15');
-    mod.sendCommand('INFO usedatabase 1');
-    mod.sendCommand('INFO database_readonly 0');
-    const m=/Loaded Yixin database \((\d+) records\)/.exec(lines.join('\n'));
-    dbEnabled=!!m&&+m[1]>0;
-    postMessage({type:'dbLoaded',ok:dbEnabled,source,
-      records:m?+m[1]:0,bytes:bytes.length});
+  if(!conversionFailed&&bytes&&validDB(bytes)){
+    try{ records=openDB(bytes); }catch(e){ records=0; }
+    dbEnabled=records>0;
     if(!dbEnabled){ // broken file: drop it, play on without records
       try{mod.sendCommand('INFO usedatabase 0');}catch(e){}
       try{mod.FS_unlink('/rapfi.db');}catch(e){}
     }
-  }catch(e){ postMessage({type:'dbLoaded',ok:false}); }
+  }
+  // Aggregated chunks: read them only when the manifest version
+  // differs from the saved one (or the saved merge was labels-only
+  // and this build can now merge that version in full), merge once
+  // into the accumulation, and hand the result back for IndexedDB
+  // together with the side record, so the same version is never
+  // merged twice in full. Chunks of another eval_epoch contribute
+  // determined labels only; chunks of another label_epoch
+  // contribute nothing. Any failure here leaves the records opened
+  // above exactly as they are.
+  if(!conversionFailed) try{
+    const manifest=await fetchManifest();
+    if(manifest){
+      const mode=manifestMergeMode(manifest);
+      const needMerge=manifest.version!==mergedVersion||
+        (mergedMode==='labels-only'&&mode==='full');
+      if(!needMerge){
+        // Already merged: refresh the side record when it is missing
+        // (bare version from before) or its provenance is stale.
+        if(!saved.hasSideRecord||saveMeta||
+           JSON.stringify(saved.engine)!==JSON.stringify(manifest.engine)||
+           JSON.stringify(saved.weights)!==JSON.stringify(manifest.weights))
+          saveMeta=makeSideRecord(mergedVersion,mergedMode,manifest,saved);
+      }else{
+        const chunkMaps=await fetchChunks(manifest);
+        const modes=manifest.chunks.map(chunkMergeMode);
+        const effective=chunkMaps.reduce((a,m,i)=>a+(modes[i]==='full'?
+          m.size:modes[i]==='labels-only'?
+          [...m.values()].filter(isDeterminedLabel).length:0),0);
+        if(effective===0){
+          // Nothing this build may merge; remember the version and
+          // mode so the chunks are not re-read every start, and a
+          // later build whose epochs catch up merges them in full.
+          mergedVersion=manifest.version; mergedMode=mode;
+          saveMeta=makeSideRecord(mergedVersion,mergedMode,manifest,saved);
+          // On a first load there is no saved file yet for the side
+          // record to sit beside; save the bundled records raw, or
+          // every start would reseed and re-read these chunks.
+          if(!saveBytes&&source==='bundled'&&bytes){
+            const rawBundled=rawDBBytes(bytes);
+            if(rawBundled) saveBytes=rawBundled.slice();
+          }
+        }else{
+          let baseMap=null;
+          // The accumulation as handed in (saved raw file, or the
+          // bundled LZ4 seed decoded here) is the merge base: no
+          // search has run yet, so it is exactly what is open. This
+          // is what makes the first-load and after-clear merges
+          // work, where an engine save would write nothing.
+          const rawBase=bytes?rawDBBytes(bytes):null;
+          if(rawBase) baseMap=parseRawDB(rawBase);
+          if(!baseMap&&dbEnabled){
+            const raw=dumpRawDB();
+            if(raw) baseMap=parseRawDB(raw);
+          }
+          if(!baseMap&&dbEnabled) throw new Error('base records unreadable');
+          if(!baseMap){ baseMap=new Map(); source='aggregated'; }
+          mergeRecordMaps(baseMap,chunkMaps,modes);
+          const merged=pruneDB(serializeRawDB(baseMap));
+          if(!merged) throw new Error('merge prune failed');
+          let mergedRecords=0;
+          try{ mergedRecords=openDB(merged); }catch(e){ mergedRecords=0; }
+          if(mergedRecords>0){
+            records=mergedRecords; dbEnabled=true; aggregated=true;
+            saveBytes=merged.slice(); bytes=merged;
+            mergedVersion=manifest.version; mergedMode=mode;
+            saveMeta=makeSideRecord(mergedVersion,mergedMode,manifest,saved);
+          }else{
+            mergeError='merged file would not open';
+            // Merged file would not open: restore what was open
+            // before (a conversion result, if any, stays saved).
+            records=0; dbEnabled=false;
+            if(bytes&&validDB(bytes)){
+              try{ records=openDB(bytes); }catch(e){ records=0; }
+              dbEnabled=records>0;
+            }
+            if(!dbEnabled){
+              try{mod.sendCommand('INFO usedatabase 0');}catch(e){}
+              try{mod.FS_unlink('/rapfi.db');}catch(e){}
+            }
+          }
+        }
+      }
+    }
+  }catch(e){ // keep the current records; retry next startup
+    mergeError=String(e&&e.message||e);
+  }
+  const msg={type:'dbLoaded',ok:dbEnabled,source,records,aggregated,
+    mergedMode,fileBytes:bytes?bytes.length:0};
+  if(mergeError) msg.mergeError=mergeError; // diagnosis only, not shown
+  const transfer=[];
+  if(saveBytes){ msg.saveBytes=saveBytes.buffer; transfer.push(saveBytes.buffer); }
+  if(saveMeta){ msg.meta=saveMeta; msg.version=saveMeta.merged_version; }
+  postMessage(msg,transfer);
 }
 function dumpDB(){
   if(!dbEnabled){ postMessage({type:'dbDump',bytes:null}); return; }
   try{
-    lines=[]; mod.sendCommand('YXSAVEDATABASE');
-    let buf=mod.FS.readFile('/rapfi.db');
-    buf=pruneDB(buf);
+    const raw=dumpRawDB();
+    const buf=raw&&pruneDB(raw);
     if(!buf){ postMessage({type:'dbDump',bytes:null}); return; }
     const out=buf.slice();
     postMessage({type:'dbDump',bytes:out.buffer},[out.buffer]);
   }catch(e){ postMessage({type:'dbDump',bytes:null}); }
 }
-async function resetDB(){
-  try{mod.sendCommand('INFO usedatabase 0');}catch(e){}
-  try{mod.FS_unlink('/rapfi.db');}catch(e){}
-  await setupDB(null); // back to the bundled records only
+function resetDB(){
+  // Back to bundled + aggregated: the caller has already deleted the
+  // saved accumulation and its version, so setup reseeds and merges
+  // the current chunks once more.
+  startSetupDB(null,null,null);
 }
-function loadTT(bytes,dbBytes){
+function loadTT(bytes,dbBytes,dbVersion,dbMeta){
   let ok=false;
   if(bytes&&(bytes.length||bytes.byteLength)){
     try{ let idx=0; const buf=new Uint8Array(bytes);
@@ -146,10 +731,10 @@ function loadTT(bytes,dbBytes){
       ok=lines.some(l=>l.includes('loaded successfully'));
     }catch(e){}
   }
-  setupDB(dbBytes).then(()=>{
+  startSetupDB(dbBytes,dbVersion,dbMeta).then(()=>{
     ttReady=true;
     postMessage({type:'ttLoaded',ok});
-    const q=queued; queued=[]; q.forEach(runSearch);
+    flushQueued();
   });
 }
 function dumpTT(){
@@ -160,6 +745,10 @@ function dumpTT(){
     const buf=new Uint8Array(captured);
     postMessage({type:'ttDump',bytes:buf.buffer},[buf.buffer]);
   }catch(e){ postMessage({type:'ttDump',bytes:null}); }
+}
+function dumpAll(){
+  if(dbSetupPromise){ dbSetupPromise.then(dumpAll); return; }
+  dumpTT(); dumpDB();
 }
 function runSearch(d){
   lines=[]; curId=d.id; curPvIdx=-1; pendingProgress={}; lastProgressAt=0;
@@ -189,10 +778,10 @@ function runSearch(d){
 }
 onmessage=ev=>{
   const d=ev.data; if(!mod) return;
-  if(d.type==='loadTT'){ loadTT(d.bytes,d.dbBytes); return; }
-  if(d.type==='dumpTT'){ if(ttReady){ dumpTT(); dumpDB(); } return; }
+  if(d.type==='loadTT'){ loadTT(d.bytes,d.dbBytes,d.dbVersion,d.dbMeta); return; }
+  if(d.type==='dumpTT'){ if(ttReady) dumpAll(); return; }
   if(d.type==='resetDB'){ if(ttReady) resetDB(); return; }
   if(d.type!=='search'&&d.type!=='analyze') return;
-  if(!ttReady){ queued.push(d); return; }
+  if(!ttReady||dbSetupPromise){ queued.push(d); return; }
   runSearch(d);
 };

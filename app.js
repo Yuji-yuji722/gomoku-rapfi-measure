@@ -47,12 +47,25 @@ let thinkInfo=null, lastSearch=null; // {depth,eval,nodes,pv} / last AI search s
 // page hide. Limits: TT is 32MB finite, old entries are replaced;
 // a dump reflects the last completed dump, not the final instant.
 let ttBytes=null, ttRestored=false, lastTTDump=0, ttDumpTimer=null;
-// 3.9: accumulated past-computation records (bundled opening records
-// plus every search this browser has run). Stored as one file in
-// IndexedDB next to the TT dump; the worker seeds it from the bundled
-// file on first use. Cap and pruning live in app-worker.js (16MB raw;
-// over the cap, shallow records go first, determined labels stay).
-let dbBytes=null, dbInfo=null;
+// 3.9/3.10: accumulated past-computation records (bundled opening
+// records, the aggregated chunks merged in once per published
+// version, plus every search this browser has run). Stored as one
+// file in IndexedDB next to the TT dump, with the merged chunk
+// version beside it so a version is never merged twice, plus a side
+// record (dbMeta: merged version/mode, the accumulation's epochs,
+// and the merged chunks' engine/weights provenance and epochs; see
+// db-version-design.md) so records from another generation are
+// merged as determined labels only, or converted, by the worker.
+// The worker seeds the file from the bundled records on first use.
+// Size is managed by
+// the depth bar in app-worker.js, not a hard cap: only past a 32MB
+// soft limit are shallow records pruned (bar 15 -> 18 -> ...,
+// determined labels stay). See the note by renderDbNote below.
+let dbBytes=null, dbInfo=null, dbVersion=null, dbMeta=null;
+function sendLoadTT(){
+  if(ttLoadSent) return; ttLoadSent=true;
+  try{ worker.postMessage({type:'loadTT',bytes:ttBytes,dbBytes,dbVersion,dbMeta}); }catch(e){}
+}
 let ttDirty=false; // searches since last TT dump; no dump when unchanged
 // Battery (2026-12-21 measured): a hidden tab kept realtime search
 // running at full rate (28 slices/12s, ~9,300 progress messages).
@@ -79,11 +92,13 @@ function idbGet(k){ return new Promise(res=>{ if(!idb) return res(null);
 async function loadReuseStore(){
   idb=await idbOpen();
   if(!idb){ reuseLoaded=true;
-    if(worker&&workerReady&&!ttLoadSent){ ttLoadSent=true;
-      try{ worker.postMessage({type:'loadTT',bytes:null,dbBytes}); }catch(e){} }
+    if(worker&&workerReady) sendLoadTT();
     return; }
   const tt=await idbGet('tt'); if(tt) ttBytes=tt;
   const db=await idbGet('db'); if(db) dbBytes=db;
+  const dbv=await idbGet('dbVersion'); if(dbv!=null) dbVersion=dbv;
+  const dbm=await idbGet('dbMeta');
+  if(dbm&&typeof dbm==='object') dbMeta=dbm;
   const recs=await idbGet('posCache');
   // Version 1 (bare array) may contain mate bounds leaked from
   // candidate progress lines (2026-12-24 photo position: -M8
@@ -107,8 +122,7 @@ async function loadReuseStore(){
   mergeBundledRecords();
   Reuse.prune(posCache,POS_CACHE_LIMIT,POS_CACHE_TARGET);
   reuseLoaded=true;
-  if(worker&&workerReady&&!ttLoadSent){ ttLoadSent=true;
-    try{ worker.postMessage({type:'loadTT',bytes:ttBytes,dbBytes}); }catch(e){} }
+  if(worker&&workerReady) sendLoadTT();
 }
 function scheduleTTDump(){
   if(!ttDirty) return; // unchanged TT: dumping again is pure waste
@@ -157,17 +171,25 @@ if(typeof addEventListener!=='undefined'){
     });
 }
 function startWorker(){
-  workerReady=false; ttLoadSent=false; worker=new Worker('app-worker.js?v=6');
+  workerReady=false; ttLoadSent=false; worker=new Worker('app-worker.js?v=8');
   worker.onmessage=ev=>{ const d=ev.data;
     if(d.type==='ready'){ workerReady=true;
       // Restore all past computation (TT dump) before any search;
       // worker queues searches until this arrives.
-      if(reuseLoaded&&!ttLoadSent){ ttLoadSent=true;
-        try{ worker.postMessage({type:'loadTT',bytes:ttBytes,dbBytes}); }catch(e){} }
+      if(reuseLoaded) sendLoadTT();
       render(); maybeAI(); maybeRealtime(); }
     else if(d.type==='ttDump'&&d.bytes){ ttBytes=d.bytes; idbPut('tt',d.bytes); }
     else if(d.type==='dbDump'&&d.bytes){ dbBytes=d.bytes; idbPut('db',d.bytes); }
-    else if(d.type==='dbLoaded'){ dbInfo=d; renderDbNote(); }
+    else if(d.type==='dbLoaded'){ dbInfo=d;
+      // A merge (or epoch conversion) just finished: persist the
+      // file, its version and the side record together, so this
+      // version is not merged again in full.
+      if(d.saveBytes){ dbBytes=d.saveBytes; idbPut('db',d.saveBytes); }
+      if(d.meta){ dbMeta=d.meta; idbPut('dbMeta',d.meta);
+        dbVersion=d.meta.merged_version;
+        idbPut('dbVersion',d.meta.merged_version); }
+      else if(d.version!=null){ dbVersion=d.version; idbPut('dbVersion',d.version); }
+      renderDbNote(); }
     else if(d.type==='ttLoaded'){ ttRestored=!!d.ok; }
     else if(d.type==='progress'&&pending&&d.id===pending.id&&pending.kind==='realtime'){
       onRealtimeProgress(d.line);
@@ -2096,17 +2118,34 @@ $('anaLevel').onchange=()=>{ anaLevel=$('anaLevel').value;
 $('anaAll').onclick=runWholeAnalysis;
 $('anaClear').onclick=()=>{ clearAnaCache();
   $('anaProgress').textContent='保存した分析結果を消去した。'; renderAnalysis(); };
-// 3.9: accumulated records note + clear (back to bundled records only)
+// 3.9/3.10: accumulated records note + clear (back to bundled +
+// aggregated records). The count is the number the engine actually
+// loaded, so it matches what is in use; no strength claim is made.
+// Size note: there is no hard cap any more. Only when the saved
+// file passes 32MB does the worker prune by raising the kept-depth
+// bar (15 -> 18 -> ..., labels always kept); 32MB is well above the
+// expected aggregated set (~11MB) plus bundled records, and past it
+// load time, merge memory and iPhone Safari quota eviction become
+// the risk (iPhone unmeasured; see app-worker.js).
 function renderDbNote(){ const el=$('dbNote'); if(!el) return;
+  const parts=[];
+  if(dbInfo&&dbInfo.source==='bundled') parts.push('同梱の序盤記録');
+  if(dbInfo&&dbInfo.aggregated) parts.push(dbInfo.mergedMode==='labels-only'?
+    '集約分（確定した勝敗の記録だけ）':'集約分');
+  if(dbInfo&&dbInfo.source==='saved') parts.push('このブラウザで貯めた分');
   el.textContent=dbInfo&&dbInfo.ok?
     '過去の解析記録：'+dbInfo.records.toLocaleString()+'件'+
-    (dbInfo.source==='saved'?'（このブラウザで貯めた分を含む）':'（同梱の序盤記録）')+
+    (parts.length?'（'+parts.join('と')+'を含む）':'')+
     '。対局・分析・先読みなど全ての探索結果を貯めて、次から深く読むのに使う。':
     '過去の解析記録：読み込めなかったため、記録なしで動いている。'; }
 if($('dbClear')) $('dbClear').onclick=()=>{
-  dbBytes=null; idbDelete('db');
+  // Delete the accumulation and the merged version together, so the
+  // worker reseeds from the bundled records and merges the current
+  // aggregated chunks once more.
+  dbBytes=null; dbVersion=null; dbMeta=null;
+  idbDelete('db'); idbDelete('dbVersion'); idbDelete('dbMeta');
   try{ worker.postMessage({type:'resetDB'}); }catch(e){}
-  const el=$('dbNote'); if(el) el.textContent='貯めた解析記録を消去した。同梱の序盤記録だけに戻る。'; };
+  const el=$('dbNote'); if(el) el.textContent='貯めた解析記録を消去した。同梱と集約の記録に戻る。'; };
 $('anaResume').onclick=runWholeAnalysis;
 $('anaStop').onclick=()=>{
   if(!pending||pending.kind!=='analyze') return;

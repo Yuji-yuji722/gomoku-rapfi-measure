@@ -1,0 +1,47 @@
+{
+ "version": "b438c3c85b718589",
+ "min_depth": 15,
+ "records": 19305,
+ "labels": 771,
+ "total_bytes": 482173,
+ "chunks": [
+  {
+   "file": "records-000.db",
+   "records": 19305,
+   "bytes": 482173,
+   "sha256": "0dcf3154a5f2236f9a0180b29be0bc96ff4549e6e1db544a7d0a3e64ac9be2cf"
+  }
+ ],
+ "computed_positions": 401,
+ "queue_total": 35769,
+ "updated_at": "2026-12-30T22:32:35+09:00",
+ "engine": {
+  "name": "Rapfi",
+  "version": "0.44.1",
+  "commit": "1387d11312190ec66665d361ff07a7c70221b78a",
+  "patches": "db-prototype/rapfi-db-prototype2.patch@e866c3eeb35b7118fbda93570f483a36a4a244d073b789533171b3e36e5391f5",
+  "binary": "db-growth/pbrain-rapfi-dbstats2",
+  "binary_sha256": "2ed0bced94fbbf1035ff20574cfa679e05350aa492a27d0b82994ce1d2b29e49"
+ },
+ "weights": {
+  "name": "mix9svq",
+  "sha256": "7c85becfe8a69dd2aae604e195cffdcd294861cad6a849c6dd49a47cd022dbf9",
+  "networks_commit": "7eeb19b55219a48138756293f92211a1539bab4d",
+  "files": {
+   "freestyle": {
+    "file": "mix9svqfreestyle_bsmix.bin.lz4",
+    "sha256": "6bc0d1b0ff8e1d857f7f412923cd458f38f1a435087c91ae71fec3676c23ef62"
+   },
+   "renju_black": {
+    "file": "mix9svqrenju_bs15_black.bin.lz4",
+    "sha256": "7ab8c974c30da07717ce6a504616a62ac8c981500503f0ced0fadefd3f46c5ec"
+   },
+   "renju_white": {
+    "file": "mix9svqrenju_bs15_white.bin.lz4",
+    "sha256": "a31f318518d3b5630489054d9eb013fd5353c553999640c2bcfd8d95e6fe4e4e"
+   }
+  }
+ },
+ "eval_epoch": 1,
+ "label_epoch": 1
+}
