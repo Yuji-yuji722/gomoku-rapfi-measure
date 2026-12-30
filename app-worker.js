@@ -462,27 +462,26 @@ async function sha256Hex(buf){
   return [...new Uint8Array(digest)]
     .map(b=>b.toString(16).padStart(2,'0')).join('');
 }
-async function fetchChunks(manifest){
+async function fetchChunkBuffer(manifest,c){
+  // Chunk file names are reused across versions, so key the URL
+  // by version; the sha256 check catches anything stale anyway.
+  const r=await fetch(c.file+'?v='+encodeURIComponent(manifest.version),
+    {cache:'no-store'});
+  if(!r.ok) throw new Error('chunk fetch '+c.file);
+  const buf=new Uint8Array(await r.arrayBuffer());
+  if(buf.length!==c.bytes) throw new Error('chunk bytes '+c.file);
+  if(await sha256Hex(buf)!==c.sha256.toLowerCase())
+    throw new Error('chunk sha256 '+c.file);
+  return buf;
+}
+function parseChunk(c,buf){
   // Every chunk must match the manifest (bytes, sha256, record
   // count) and pass the raw-format walk; any failure aborts the
   // whole merge and the current records stay in use.
-  const maps=[];
-  for(const c of manifest.chunks){
-    // Chunk file names are reused across versions, so key the URL
-    // by version; the sha256 check catches anything stale anyway.
-    const r=await fetch(c.file+'?v='+encodeURIComponent(manifest.version),
-      {cache:'no-store'});
-    if(!r.ok) throw new Error('chunk fetch '+c.file);
-    const buf=new Uint8Array(await r.arrayBuffer());
-    if(buf.length!==c.bytes) throw new Error('chunk bytes '+c.file);
-    if(await sha256Hex(buf)!==c.sha256.toLowerCase())
-      throw new Error('chunk sha256 '+c.file);
-    if(!isRawDB(buf)) throw new Error('chunk format '+c.file);
-    const map=parseRawDB(buf);
-    if(!map||map.size!==c.records) throw new Error('chunk records '+c.file);
-    maps.push(map);
-  }
-  return maps;
+  if(!isRawDB(buf)) throw new Error('chunk format '+c.file);
+  const map=parseRawDB(buf);
+  if(!map||map.size!==c.records) throw new Error('chunk records '+c.file);
+  return map;
 }
 function normalizeSavedMeta(savedMeta,savedVersion){
   // The side record kept in IndexedDB beside the accumulation file:
@@ -529,12 +528,106 @@ function flushQueued(){
   const q=queued; queued=[]; q.forEach(runSearch);
 }
 function startSetupDB(userBytes,savedVersion,savedMeta){
-  // Searches queue behind setup (the loadTT wait), so no search
-  // starts before a merge has finished and the merged file is open.
+  // Searches queue behind setup (the loadTT wait): the records at
+  // hand are opened first. Aggregated chunks merge in the
+  // background afterwards (see mergeChunksInBackground), so a large
+  // chunk set never blocks the first move.
   const p=setupDB(userBytes,savedVersion,savedMeta).catch(()=>{});
   dbSetupPromise=p;
   p.then(()=>{ if(dbSetupPromise===p) dbSetupPromise=null; flushQueued(); });
   return p;
+}
+let dbMergePromise=null, dbGeneration=0;
+function postDbLoaded(state,saveBytes,saveMeta,mergeError,merging){
+  const msg={type:'dbLoaded',ok:dbEnabled,source:state.source,
+    records:state.records,aggregated:state.aggregated,
+    mergedMode:state.mergedMode,
+    fileBytes:state.bytes?state.bytes.length:0,merging:!!merging};
+  if(mergeError) msg.mergeError=mergeError; // diagnosis only, not shown
+  const transfer=[];
+  if(saveBytes){ msg.saveBytes=saveBytes.buffer; transfer.push(saveBytes.buffer); }
+  if(saveMeta){ msg.meta=saveMeta; msg.version=saveMeta.merged_version; }
+  postMessage(msg,transfer);
+}
+async function mergeChunksInBackground(gen,state,manifest,mode,saved){
+  // Read the chunks one at a time (the next fetch starts while the
+  // current chunk is parsed and folded in), so memory holds one
+  // chunk map plus the accumulated records, not every chunk map.
+  // Searches run meanwhile on the records already open; their new
+  // records are picked up by dumping the engine file at the end,
+  // so nothing searched during the merge is lost. A reset bumps
+  // the generation and this merge abandons its result.
+  const modes=manifest.chunks.map(chunkMergeMode);
+  const accum=new Map();
+  let effective=0;
+  let nextFetch=manifest.chunks.length?
+    fetchChunkBuffer(manifest,manifest.chunks[0]):null;
+  for(let i=0;i<manifest.chunks.length;i++){
+    const buf=await nextFetch;
+    nextFetch=i+1<manifest.chunks.length?
+      fetchChunkBuffer(manifest,manifest.chunks[i+1]):null;
+    if(gen!==dbGeneration) return;
+    const map=parseChunk(manifest.chunks[i],buf);
+    effective+=modes[i]==='full'?map.size:
+      modes[i]==='labels-only'?
+        [...map.values()].filter(isDeterminedLabel).length:0;
+    mergeRecordMaps(accum,[map],[modes[i]]);
+    // Yield so a queued search message is not starved by parsing.
+    await new Promise(r=>setTimeout(r,0));
+    if(gen!==dbGeneration) return;
+  }
+  if(effective===0){
+    // Nothing this build may merge; remember the version and mode
+    // so the chunks are not re-read every start, and a later build
+    // whose epochs catch up merges them in full.
+    state.mergedMode=mode;
+    const saveMeta=makeSideRecord(manifest.version,mode,manifest,saved);
+    let saveBytes=null;
+    if(state.source==='bundled'&&state.bytes){
+      // On a first load there is no saved file yet for the side
+      // record to sit beside; save the records now open (bundled
+      // plus anything searched meanwhile) raw, or every start
+      // would reseed and re-read these chunks.
+      const raw=dbEnabled?dumpRawDB():rawDBBytes(state.bytes);
+      if(raw) saveBytes=raw.slice();
+    }
+    postDbLoaded(state,saveBytes,saveMeta,null,false);
+    return;
+  }
+  let baseMap=null;
+  if(dbEnabled){
+    const raw=dumpRawDB();
+    if(raw) baseMap=parseRawDB(raw);
+  }
+  if(!baseMap&&state.bytes){
+    const rawBase=rawDBBytes(state.bytes);
+    if(rawBase) baseMap=parseRawDB(rawBase);
+  }
+  if(!baseMap&&dbEnabled) throw new Error('base records unreadable');
+  if(!baseMap){ baseMap=new Map(); state.source='aggregated'; }
+  mergeRecordMaps(baseMap,[accum],['full']);
+  const merged=pruneDB(serializeRawDB(baseMap));
+  if(!merged) throw new Error('merge prune failed');
+  let mergedRecords=0;
+  try{ mergedRecords=openDB(merged); }catch(e){ mergedRecords=0; }
+  if(mergedRecords>0){
+    state.records=mergedRecords; dbEnabled=true;
+    state.aggregated=true; state.mergedMode=mode; state.bytes=merged;
+    postDbLoaded(state,merged.slice(),
+      makeSideRecord(manifest.version,mode,manifest,saved),null,false);
+  }else{
+    // Merged file would not open: restore what was open before.
+    state.records=0; dbEnabled=false;
+    if(state.bytes&&validDB(state.bytes)){
+      try{ state.records=openDB(state.bytes); }catch(e){ state.records=0; }
+      dbEnabled=state.records>0;
+    }
+    if(!dbEnabled){
+      try{mod.sendCommand('INFO usedatabase 0');}catch(e){}
+      try{mod.FS_unlink('/rapfi.db');}catch(e){}
+    }
+    postDbLoaded(state,null,null,'merged file would not open',false);
+  }
 }
 async function fetchBundled(){
   try{ const r=await fetch('rapfi-records.db?v=1');
@@ -618,8 +711,10 @@ async function setupDB(userBytes,savedVersion,savedMeta){
   // together with the side record, so the same version is never
   // merged twice in full. Chunks of another eval_epoch contribute
   // determined labels only; chunks of another label_epoch
-  // contribute nothing. Any failure here leaves the records opened
-  // above exactly as they are.
+  // contribute nothing. The merge runs in the background: the
+  // records opened above are usable at once, and any failure
+  // leaves them exactly as they are.
+  let merging=false;
   if(!conversionFailed) try{
     const manifest=await fetchManifest();
     if(manifest){
@@ -634,76 +729,25 @@ async function setupDB(userBytes,savedVersion,savedMeta){
            JSON.stringify(saved.weights)!==JSON.stringify(manifest.weights))
           saveMeta=makeSideRecord(mergedVersion,mergedMode,manifest,saved);
       }else{
-        const chunkMaps=await fetchChunks(manifest);
-        const modes=manifest.chunks.map(chunkMergeMode);
-        const effective=chunkMaps.reduce((a,m,i)=>a+(modes[i]==='full'?
-          m.size:modes[i]==='labels-only'?
-          [...m.values()].filter(isDeterminedLabel).length:0),0);
-        if(effective===0){
-          // Nothing this build may merge; remember the version and
-          // mode so the chunks are not re-read every start, and a
-          // later build whose epochs catch up merges them in full.
-          mergedVersion=manifest.version; mergedMode=mode;
-          saveMeta=makeSideRecord(mergedVersion,mergedMode,manifest,saved);
-          // On a first load there is no saved file yet for the side
-          // record to sit beside; save the bundled records raw, or
-          // every start would reseed and re-read these chunks.
-          if(!saveBytes&&source==='bundled'&&bytes){
-            const rawBundled=rawDBBytes(bytes);
-            if(rawBundled) saveBytes=rawBundled.slice();
-          }
-        }else{
-          let baseMap=null;
-          // The accumulation as handed in (saved raw file, or the
-          // bundled LZ4 seed decoded here) is the merge base: no
-          // search has run yet, so it is exactly what is open. This
-          // is what makes the first-load and after-clear merges
-          // work, where an engine save would write nothing.
-          const rawBase=bytes?rawDBBytes(bytes):null;
-          if(rawBase) baseMap=parseRawDB(rawBase);
-          if(!baseMap&&dbEnabled){
-            const raw=dumpRawDB();
-            if(raw) baseMap=parseRawDB(raw);
-          }
-          if(!baseMap&&dbEnabled) throw new Error('base records unreadable');
-          if(!baseMap){ baseMap=new Map(); source='aggregated'; }
-          mergeRecordMaps(baseMap,chunkMaps,modes);
-          const merged=pruneDB(serializeRawDB(baseMap));
-          if(!merged) throw new Error('merge prune failed');
-          let mergedRecords=0;
-          try{ mergedRecords=openDB(merged); }catch(e){ mergedRecords=0; }
-          if(mergedRecords>0){
-            records=mergedRecords; dbEnabled=true; aggregated=true;
-            saveBytes=merged.slice(); bytes=merged;
-            mergedVersion=manifest.version; mergedMode=mode;
-            saveMeta=makeSideRecord(mergedVersion,mergedMode,manifest,saved);
-          }else{
-            mergeError='merged file would not open';
-            // Merged file would not open: restore what was open
-            // before (a conversion result, if any, stays saved).
-            records=0; dbEnabled=false;
-            if(bytes&&validDB(bytes)){
-              try{ records=openDB(bytes); }catch(e){ records=0; }
-              dbEnabled=records>0;
-            }
-            if(!dbEnabled){
-              try{mod.sendCommand('INFO usedatabase 0');}catch(e){}
-              try{mod.FS_unlink('/rapfi.db');}catch(e){}
-            }
-          }
-        }
+        merging=true;
+        const gen=++dbGeneration;
+        const state={source,records,aggregated,mergedMode,bytes};
+        dbMergePromise=mergeChunksInBackground(gen,state,manifest,mode,saved)
+          .catch(e=>{
+            if(gen!==dbGeneration) return;
+            // Keep the current records; retry next startup. The
+            // count may have grown by searches meanwhile, so only
+            // clear the merging flag with the state at hand.
+            postDbLoaded(state,null,null,String(e&&e.message||e),false);
+          })
+          .then(()=>{ if(gen===dbGeneration) dbMergePromise=null; });
       }
     }
   }catch(e){ // keep the current records; retry next startup
     mergeError=String(e&&e.message||e);
   }
-  const msg={type:'dbLoaded',ok:dbEnabled,source,records,aggregated,
-    mergedMode,fileBytes:bytes?bytes.length:0};
-  if(mergeError) msg.mergeError=mergeError; // diagnosis only, not shown
-  const transfer=[];
-  if(saveBytes){ msg.saveBytes=saveBytes.buffer; transfer.push(saveBytes.buffer); }
-  if(saveMeta){ msg.meta=saveMeta; msg.version=saveMeta.merged_version; }
-  postMessage(msg,transfer);
+  postDbLoaded({source,records,aggregated,mergedMode,bytes},
+    saveBytes,saveMeta,mergeError,merging);
 }
 function dumpDB(){
   if(!dbEnabled){ postMessage({type:'dbDump',bytes:null}); return; }
@@ -718,7 +762,9 @@ function dumpDB(){
 function resetDB(){
   // Back to bundled + aggregated: the caller has already deleted the
   // saved accumulation and its version, so setup reseeds and merges
-  // the current chunks once more.
+  // the current chunks once more. A merge still running from before
+  // the reset is abandoned by the generation bump.
+  dbGeneration++;
   startSetupDB(null,null,null);
 }
 function loadTT(bytes,dbBytes,dbVersion,dbMeta){

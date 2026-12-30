@@ -1,20 +1,80 @@
 {
- "version": "b438c3c85b718589",
+ "version": "84a4d61ae72bb0a7",
  "min_depth": 15,
- "records": 19305,
- "labels": 771,
- "total_bytes": 482173,
+ "records": 620496,
+ "labels": 116918,
+ "total_bytes": 21563005,
  "chunks": [
   {
    "file": "records-000.db",
-   "records": 19305,
-   "bytes": 482173,
-   "sha256": "0dcf3154a5f2236f9a0180b29be0bc96ff4549e6e1db544a7d0a3e64ac9be2cf"
+   "records": 57602,
+   "bytes": 1999989,
+   "sha256": "9363f7983e9cec41a0da9fb7d4d7073896219ec6a2986b2c7d01a7781df08f91"
+  },
+  {
+   "file": "records-001.db",
+   "records": 57567,
+   "bytes": 1999995,
+   "sha256": "08c1b54c39d6b0e7e09e4ef907402711433e0a20fc995da3ffceb1055cd44497"
+  },
+  {
+   "file": "records-002.db",
+   "records": 57642,
+   "bytes": 1999999,
+   "sha256": "ef916092bfd27b961899291817acc8b30e829371827ac108dedceecde8a866f5"
+  },
+  {
+   "file": "records-003.db",
+   "records": 57543,
+   "bytes": 1999967,
+   "sha256": "6f70765dc0640282e5f9ad44ab669426928e2270ee1329fdf3922ef570e6f20b"
+  },
+  {
+   "file": "records-004.db",
+   "records": 57541,
+   "bytes": 1999969,
+   "sha256": "587bd0b72b5dc8d54755c70497f67c82cf9e2086fe1346ec9b03080eaf4e8ccb"
+  },
+  {
+   "file": "records-005.db",
+   "records": 57510,
+   "bytes": 1999971,
+   "sha256": "987586a10aef9721e088ac97a3ec50b74549e0b34648aa7246c8bff2cc27448f"
+  },
+  {
+   "file": "records-006.db",
+   "records": 57516,
+   "bytes": 1999939,
+   "sha256": "1e7620e051246e31255f7abf7e3557571e1e3881fa822d6b6b54db01928e9325"
+  },
+  {
+   "file": "records-007.db",
+   "records": 57530,
+   "bytes": 1999993,
+   "sha256": "bbd81ed81c99f78d919d3ac2cc2a7b7a7191e2baf09b15d633e4c18603af80f9"
+  },
+  {
+   "file": "records-008.db",
+   "records": 57592,
+   "bytes": 1999987,
+   "sha256": "1f2904630548c26cfe9d30ba42b41f39a0f795046efee319f5cd558cd5c59b02"
+  },
+  {
+   "file": "records-009.db",
+   "records": 57553,
+   "bytes": 1999979,
+   "sha256": "458ab84a57317e3ce75ace987bf625cc7fa885c3289c3ae550789ae8d6a3cf74"
+  },
+  {
+   "file": "records-010.db",
+   "records": 44900,
+   "bytes": 1563217,
+   "sha256": "ae1dad166b8e7df0bb524a957ebce18e7063a4ee404c74997e47f3a673117355"
   }
  ],
- "computed_positions": 401,
+ "computed_positions": 6930,
  "queue_total": 35769,
- "updated_at": "2026-12-30T22:32:35+09:00",
+ "updated_at": "2026-12-31T03:50:30+09:00",
  "engine": {
   "name": "Rapfi",
   "version": "0.44.1",

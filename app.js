@@ -171,7 +171,7 @@ if(typeof addEventListener!=='undefined'){
     });
 }
 function startWorker(){
-  workerReady=false; ttLoadSent=false; worker=new Worker('app-worker.js?v=8');
+  workerReady=false; ttLoadSent=false; worker=new Worker('app-worker.js?v=9');
   worker.onmessage=ev=>{ const d=ev.data;
     if(d.type==='ready'){ workerReady=true;
       // Restore all past computation (TT dump) before any search;
@@ -2136,7 +2136,8 @@ function renderDbNote(){ const el=$('dbNote'); if(!el) return;
   el.textContent=dbInfo&&dbInfo.ok?
     '過去の解析記録：'+dbInfo.records.toLocaleString()+'件'+
     (parts.length?'（'+parts.join('と')+'を含む）':'')+
-    '。対局・分析・先読みなど全ての探索結果を貯めて、次から深く読むのに使う。':
+    '。対局・分析・先読みなど全ての探索結果を貯めて、次から深く読むのに使う。'+
+    (dbInfo.merging?'集約分を後ろで読み込んでいる。対局はそのまま続けられる。':''):
     '過去の解析記録：読み込めなかったため、記録なしで動いている。'; }
 if($('dbClear')) $('dbClear').onclick=()=>{
   // Delete the accumulation and the merged version together, so the
