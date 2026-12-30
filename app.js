@@ -1572,6 +1572,7 @@ let viewUpTo=null; // 5.4: board shows position after this many moves (null=late
 const GRADE_SYMBOL={'最善手':'◎','好手':'◯','普通':'','疑問手':'？','悪手':'✕','敗着':'✕✕'};
 const GRADE_CLASS={'最善手':'g-best','好手':'g-good','普通':'g-normal','疑問手':'g-dubious','悪手':'g-bad','敗着':'g-blunder'};
 let kifuFilterMistakes=false, kifuFullscreen=false, kifuScrollKey='';
+let kifuJustTapped=null; // move index whose tap animation plays once
 let kifuPageY=null; // page position before fullscreen, restored on close
 // 9.2: a kifu tap must never move the page. Rebuilding the list drops
 // the focused button and expands the detail area; some browsers then
@@ -1825,6 +1826,7 @@ function renderAnalysis(){
   const list=$('anaList'); if(!list||!state) return;
   if(replay&&replay.base>state.moves.length){ replay=null; $('replayCtl').style.display='none'; }
   if(anaSelected!=null&&anaSelected>=state.moves.length) anaSelected=null;
+  const prevListScroll=list.scrollTop||0; // rebuilding must not move the list
   list.innerHTML='';
   const isMistake=g=>!!g&&['疑問手','悪手','敗着'].includes(g.grade);
   let shown=0, followBtn=null;
@@ -1848,9 +1850,10 @@ function renderAnalysis(){
         (opening?' 公式開局':(g?' '+g.grade:'')));
       b.className='moveBtn'+(opening?' opening':'')+
         (!opening&&g&&GRADE_CLASS[g.grade]?' '+GRADE_CLASS[g.grade]:'')+
-        (anaSelected===i?' selected':'');
+        (anaSelected===i?' selected':'')+
+        (anaSelected===i&&kifuJustTapped===i?' justTapped':'');
       b.onclick=()=>keepPageScroll(()=>{
-        anaSelected=i; viewUpTo=i+1; replay=null;
+        anaSelected=i; viewUpTo=i+1; replay=null; kifuJustTapped=i;
         $('replayCtl').style.display='none'; render();
         // Keep focus on the rebuilt selected button without scrolling
         // to it (dropping focus is what lets some browsers jump).
@@ -1869,13 +1872,22 @@ function renderAnalysis(){
     d.textContent='疑問手以下の手はない（分析が済んでいない手は出ない）。';
     list.appendChild(d);
   }
-  // Follow the selected (or latest) move only when it changes, so manual
-  // scrolling of the kifu area is not fought on every render.
+  kifuJustTapped=null; // the tap animation plays on this rebuild only
+  // Keep the list where it was. Follow the selected (or latest) move
+  // only when it changes AND it is outside the visible part: a tapped
+  // move is by definition visible, so tapping must never move the list.
+  // (offsetTop is relative to the offset parent, not the list -- using
+  // it directly scrolled the list far past the tapped move.)
+  list.scrollTop=prevListScroll;
   const scrollKey=state.moves.length+'/'+anaSelected+'/'+kifuFilterMistakes+'/'+kifuFullscreen;
   if(followBtn&&scrollKey!==kifuScrollKey){
     kifuScrollKey=scrollKey;
-    if(typeof followBtn.offsetTop==='number'&&typeof list.clientHeight==='number')
-      list.scrollTop=Math.max(0,followBtn.offsetTop-list.clientHeight/2);
+    if(followBtn.getBoundingClientRect&&list.getBoundingClientRect){
+      const lr=list.getBoundingClientRect(), br=followBtn.getBoundingClientRect();
+      if(br.top<lr.top||br.bottom>lr.bottom)
+        list.scrollTop=Math.max(0,list.scrollTop+(br.top-lr.top)-
+          (list.clientHeight-br.height)/2);
+    }
   }
   if(typeof recordAnalysedGame==='function') recordAnalysedGame();
   const det=$('anaDetail');

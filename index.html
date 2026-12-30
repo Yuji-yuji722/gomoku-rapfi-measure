@@ -120,19 +120,24 @@ background:#ece7dd;border-color:transparent;box-shadow:none;text-align:center;fo
 #anaList button.g-bad .sym{color:#b05e1e}
 #anaList button.g-blunder{font-weight:900}
 #anaList button.g-blunder .sym{color:#b03a2e}
-/* selected move: black dome tab rises. The dome is a fixed-size tab in
-   the middle (reference @yu1dot pagination dome), never stretched to
-   the button width -- a wide kifu button must not grow a huge ellipse. */
-#anaList button.selected{background:#ece7dd;color:#fffdf9;border-color:#45403a;font-weight:900;
-box-shadow:0 5px 0 rgba(80,70,55,.35)}
-#anaList button.selected::before{inset:auto;left:50%;bottom:-32%;
-width:min(160px,78%);height:108%;border-radius:50% 50% 0 0/100% 100% 0 0;
-background:#45403a;opacity:1;transform:translateX(-50%) translateY(10%)}
+/* selected move: no black/white colour division. The inner pill stays
+   bulged in a darker warm grey, the text stays dark and readable, and
+   tapping plays a springy bulge animation inside the fixed outer box
+   (reference @yu1dot playful gimmick UI). */
+#anaList button.selected{background:#e3dccf;color:var(--ink);border-color:#8a8175;font-weight:900;
+box-shadow:0 4px 0 rgba(80,70,55,.3)}
+#anaList button.selected::before{inset:2px;border-radius:inherit;
+background:linear-gradient(180deg,#d8cfbc,#c6b99f);opacity:1;transform:scale(1,1)}
+@keyframes kifuTap{0%{transform:scale(.45,.35);opacity:0}
+55%{transform:scale(1.03,1.14);opacity:1}
+75%{transform:scale(.98,.93)}100%{transform:scale(1,1)}}
+#anaList button.selected.justTapped::before{animation:kifuTap .45s var(--bounce)}
 #anaList button.moveBtn:hover{background:#e0d9cc}
 #anaList button.moveBtn:hover::before{transform:scale(1,1)}
-#anaList button.selected:hover{background:#ece7dd}
-#anaList button.selected:hover::before{transform:translateX(-50%) translateY(2%) scale(1,1.05)}
-#anaList button.selected:active::before{transform:translateX(-50%) translateY(14%) scale(1.04,.9)}
+#anaList button.moveBtn:active::before{transform:scale(.96,.76);opacity:1}
+#anaList button.moveBtn.selected:hover{background:#e3dccf}
+#anaList button.moveBtn.selected:hover::before{transform:scale(1.01,1.07)}
+#anaList button.moveBtn.selected:active::before{transform:scale(.97,.82)}
 .kifuEmpty{font-size:13.5px;color:var(--muted);padding:10px 6px}
 #kifuClose{display:none}
 #kifuPanel.fullscreen{position:fixed;inset:0;z-index:60;background:#fffdf9;padding:16px;display:flex;flex-direction:column}
@@ -323,5 +328,5 @@ select,button,input[type=number],input[type=text]{min-height:46px}
 <script src="features.js?v=1"></script>
 <script src="reuse.js?v=2"></script>
 <script src="bundled-records.js?v=1"></script>
-<script src="app.js?v=50"></script>
+<script src="app.js?v=51"></script>
 </body></html>
