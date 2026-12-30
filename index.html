@@ -100,9 +100,10 @@ input.numFlip{animation:numPulse .38s var(--bounce)}
 #replayBack:active .glyph,#replayFwd:active .glyph{transform:scaleX(1.8) scaleY(.85)}
 .kifuTools{display:flex;flex-wrap:wrap;gap:7px;align-items:center;margin:10px 0 6px}
 .kifuTools button{min-height:44px;padding:6px 14px;font-size:13.5px}
-.kifuTools button[aria-pressed="true"]{background:#45403a;color:#fffdf9;
-border-radius:18px 18px 999px 999px}
-.kifuTools button[aria-pressed="true"]::before{transform:scale(1,1.06);opacity:.35}
+.kifuTools button[aria-pressed="true"]{background:#45403a;color:#fffdf9}
+.kifuTools button[aria-pressed="true"]:hover{background:#45403a}
+.kifuTools button[aria-pressed="true"]::before{transform:scale(1,1);opacity:0}
+.kifuTools button[aria-pressed="true"]:hover::before{opacity:.18}
 .kifuLegend{font-size:12px;color:var(--muted);font-weight:700}
 .kifuHead,.kifuRow{display:grid;grid-template-columns:2.6em minmax(0,1fr) minmax(0,1fr);gap:6px;align-items:center}
 .kifuHead{font-size:12px;font-weight:900;color:var(--muted);padding:0 2px 3px}
@@ -119,12 +120,19 @@ background:#ece7dd;border-color:transparent;box-shadow:none;text-align:center;fo
 #anaList button.g-bad .sym{color:#b05e1e}
 #anaList button.g-blunder{font-weight:900}
 #anaList button.g-blunder .sym{color:#b03a2e}
-/* selected move: black dome tab rises */
-#anaList button.selected{background:#5a544c;color:#fffdf9;border-color:#45403a;font-weight:900;
-border-radius:20px 20px 14px 14px;box-shadow:0 5px 0 rgba(80,70,55,.35)}
-#anaList button.selected::before{inset:auto 6% -45% 6%;height:110%;border-radius:50% 50% 0 0;
-background:#45403a;opacity:1;transform:translateY(6%) scale(1,1)}
+/* selected move: black dome tab rises. The dome is a fixed-size tab in
+   the middle (reference @yu1dot pagination dome), never stretched to
+   the button width -- a wide kifu button must not grow a huge ellipse. */
+#anaList button.selected{background:#ece7dd;color:#fffdf9;border-color:#45403a;font-weight:900;
+box-shadow:0 5px 0 rgba(80,70,55,.35)}
+#anaList button.selected::before{inset:auto;left:50%;bottom:-32%;
+width:min(160px,78%);height:108%;border-radius:50% 50% 0 0/100% 100% 0 0;
+background:#45403a;opacity:1;transform:translateX(-50%) translateY(10%)}
+#anaList button.moveBtn:hover{background:#e0d9cc}
 #anaList button.moveBtn:hover::before{transform:scale(1,1)}
+#anaList button.selected:hover{background:#ece7dd}
+#anaList button.selected:hover::before{transform:translateX(-50%) translateY(2%) scale(1,1.05)}
+#anaList button.selected:active::before{transform:translateX(-50%) translateY(14%) scale(1.04,.9)}
 .kifuEmpty{font-size:13.5px;color:var(--muted);padding:10px 6px}
 #kifuClose{display:none}
 #kifuPanel.fullscreen{position:fixed;inset:0;z-index:60;background:#fffdf9;padding:16px;display:flex;flex-direction:column}
@@ -143,6 +151,8 @@ font-size:14.5px;line-height:1.75;white-space:pre-wrap}
 #hintInfo:empty,#editorInfo:empty,#summaryBox:empty{display:none}
 #evalGraph{width:100%;height:90px;display:block;background:#fffdf9;border-radius:16px}
 .toolBtn[aria-pressed="true"]{background:#45403a;color:#fffdf9}
+.toolBtn[aria-pressed="true"]:hover{background:#45403a}
+.toolBtn[aria-pressed="true"]:hover::before{opacity:.18}
 .savedRow{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin:6px 0;font-size:14px}
 .savedRow button{min-height:44px;padding:6px 12px;font-size:13.5px}
 #replayInfo{font-size:13.5px;color:var(--muted);font-weight:800}
@@ -313,5 +323,5 @@ select,button,input[type=number],input[type=text]{min-height:46px}
 <script src="features.js?v=1"></script>
 <script src="reuse.js?v=2"></script>
 <script src="bundled-records.js?v=1"></script>
-<script src="app.js?v=49"></script>
+<script src="app.js?v=50"></script>
 </body></html>

@@ -1572,7 +1572,24 @@ let viewUpTo=null; // 5.4: board shows position after this many moves (null=late
 const GRADE_SYMBOL={'最善手':'◎','好手':'◯','普通':'','疑問手':'？','悪手':'✕','敗着':'✕✕'};
 const GRADE_CLASS={'最善手':'g-best','好手':'g-good','普通':'g-normal','疑問手':'g-dubious','悪手':'g-bad','敗着':'g-blunder'};
 let kifuFilterMistakes=false, kifuFullscreen=false, kifuScrollKey='';
+let kifuPageY=null; // page position before fullscreen, restored on close
+// 9.2: a kifu tap must never move the page. Rebuilding the list drops
+// the focused button and expands the detail area; some browsers then
+// jump the page a frame or two later (reported on iPhone), so restore
+// the exact position synchronously and again over the next frames.
+function keepPageScroll(fn){
+  const y=(typeof window!=='undefined'&&window.scrollY)||0;
+  const out=fn();
+  const restore=()=>{ if(typeof window!=='undefined'&&window.scrollTo&&
+    window.scrollY!==y) window.scrollTo(0,y); };
+  restore();
+  if(typeof requestAnimationFrame==='function') requestAnimationFrame(restore);
+  setTimeout(restore,60); setTimeout(restore,250);
+  return out;
+}
 function setKifuFullscreen(on){
+  if(on&&!kifuFullscreen)
+    kifuPageY=(typeof window!=='undefined'&&window.scrollY)||0;
   kifuFullscreen=!!on;
   const panel=$('kifuPanel');
   if(panel&&panel.classList) panel.classList.toggle('fullscreen',kifuFullscreen);
@@ -1581,11 +1598,19 @@ function setKifuFullscreen(on){
   if(document.body&&document.body.style) document.body.style.overflow=kifuFullscreen?'hidden':'';
   kifuScrollKey=''; // re-follow selection in the new size
   renderAnalysis();
+  if(!kifuFullscreen&&kifuPageY!=null){ // back to where the page was
+    const y=kifuPageY; kifuPageY=null;
+    const restore=()=>{ if(typeof window!=='undefined'&&window.scrollTo&&
+      window.scrollY!==y) window.scrollTo(0,y); };
+    restore();
+    if(typeof requestAnimationFrame==='function') requestAnimationFrame(restore);
+    setTimeout(restore,60); setTimeout(restore,250);
+  }
 }
-if($('kifuFilter')) $('kifuFilter').onclick=()=>{
+if($('kifuFilter')) $('kifuFilter').onclick=()=>keepPageScroll(()=>{
   kifuFilterMistakes=!kifuFilterMistakes;
   $('kifuFilter').setAttribute&&$('kifuFilter').setAttribute('aria-pressed',String(kifuFilterMistakes));
-  kifuScrollKey=''; renderAnalysis(); };
+  kifuScrollKey=''; renderAnalysis(); });
 if($('kifuFullscreen')) $('kifuFullscreen').onclick=()=>setKifuFullscreen(!kifuFullscreen);
 if($('kifuClose')) $('kifuClose').onclick=()=>setKifuFullscreen(false);
 if(typeof document!=='undefined'&&document.addEventListener)
@@ -1824,15 +1849,15 @@ function renderAnalysis(){
       b.className='moveBtn'+(opening?' opening':'')+
         (!opening&&g&&GRADE_CLASS[g.grade]?' '+GRADE_CLASS[g.grade]:'')+
         (anaSelected===i?' selected':'');
-      b.onclick=()=>{ const pageY=(typeof window!=='undefined'&&window.scrollY)||0;
+      b.onclick=()=>keepPageScroll(()=>{
         anaSelected=i; viewUpTo=i+1; replay=null;
         $('replayCtl').style.display='none'; render();
-        // 9.1: never move the page on a kifu click (board is sticky /
-        // beside the panel; fullscreen has no page scroll). Rebuilding
-        // the list drops the focused button, which can make the browser
-        // jump -- restore the exact position.
-        if(typeof window!=='undefined'&&window.scrollTo&&window.scrollY!==pageY)
-          window.scrollTo(0,pageY); };
+        // Keep focus on the rebuilt selected button without scrolling
+        // to it (dropping focus is what lets some browsers jump).
+        const sel=document.querySelector&&
+          document.querySelector('#anaList button.selected');
+        if(sel&&sel.focus) try{ sel.focus({preventScroll:true}); }catch(e){}
+      });
       row.appendChild(b);
       if(anaSelected===i||anaSelected==null) followBtn=b;
     });
@@ -1925,7 +1950,7 @@ function renderAnalysis(){
       b3.onclick=()=>startPracticeFromMove(i); rb.appendChild(b3);
     }
     const b4=document.createElement('button'); b4.textContent='この局面を保存';
-    b4.onclick=()=>savePositionAt(i); rb.appendChild(b4);
+    b4.onclick=()=>keepPageScroll(()=>savePositionAt(i)); rb.appendChild(b4);
     const b5=document.createElement('button'); b5.textContent='最善手を当てる';
     b5.onclick=()=>startQuiz([{rule:state.rule,moves:state.moves.slice(0,i),
       actualMove:m,bestMove:s.bestMove,bestEval:s.bestEval,
@@ -2023,20 +2048,33 @@ async function runWholeAnalysis(){
   const budget=anaBudgetValue(); // fixed for this run even if edited midway
   $('anaStop').style.display=''; $('anaResume').style.display='none';
   const startPos=state.opening==='taraguchi'?Math.min(6,state.moves.length):0;
-  const total=state.moves.length+1-startPos; let done=0;
+  // Grading N moves needs N+1 positions (before each move, plus the
+  // position after the last move). Show both counts so the total is
+  // not mistaken for the number of moves (20 moves = 21 positions).
+  const totalMoves=Math.max(0,state.moves.length-startPos);
+  const total=totalMoves+1; let done=0,reused=0;
+  const openingNote=startPos>0?'（公式開局の'+startPos+'手は除く）':'';
   for(let i=startPos;i<state.moves.length+1;i++){
     if(anaStopFlag||pageHidden()) break; // hidden: stop, resume button stays
-    if(anaCache.has(anaKey(i,budget))){ done++; continue; }
-    $('anaProgress').textContent='分析中：'+(done+1)+'局面目／全'+total+'局面（完了 '+done+'）';
+    if(anaCache.has(anaKey(i,budget))){ done++; reused++; continue; }
+    $('anaProgress').textContent='分析中：'+Math.max(0,Math.min(totalMoves,done-1))+
+      '手分完了／全'+totalMoves+'手'+openingNote+
+      '（局面は完了 '+done+'／全'+total+
+      (reused?'、保存済みの再利用 '+reused+'局面':'')+'）…';
     const entry=await analyzePosition(i,budget);
-    if(!entry) break; // interrupted
+    if(!entry) break; // interrupted: this position is not counted
     done++; renderAnalysis();
   }
   analyzing=false; $('anaStop').style.display='none';
   const remaining=total-done;
+  const doneMoves=Math.max(0,Math.min(totalMoves,done-1));
   $('anaProgress').textContent=remaining>0?
-    '分析を中断した。完了 '+done+'局面、未完了 '+remaining+'局面。':
-    '分析が完了した（'+done+'局面）。';
+    '分析を中断した。完了 '+doneMoves+'手分／全'+totalMoves+'手'+openingNote+
+      '（局面は完了 '+done+'／全'+total+
+      (reused?'、保存済みの再利用 '+reused+'局面':'')+'）。':
+    '分析が完了した（'+totalMoves+'手分'+openingNote+
+      '、局面は'+total+'局面'+
+      (reused?'、うち保存済みの再利用 '+reused+'局面':'')+'）。';
   $('anaResume').style.display=remaining>0?'':'none';
   renderAnalysis(); if(typeof renderSummary==='function')renderSummary(); maybeAI(); maybeRealtime();
 }
@@ -2361,8 +2399,8 @@ function renderLearning(){
         candidates:sp.candidates,grade:sp.grade,savedId:sp.id,
         label:'保存した局面：'+sp.label}]); row.appendChild(b2);
       const b3=document.createElement('button'); b3.textContent='削除';
-      b3.onclick=()=>{ savedPositions=savedPositions.filter(q=>q.id!==sp.id);
-        persistSaved(); render(); }; row.appendChild(b3);
+      b3.onclick=()=>keepPageScroll(()=>{ savedPositions=savedPositions.filter(q=>q.id!==sp.id);
+        persistSaved(); render(); }); row.appendChild(b3);
       list.appendChild(row);
     });
   }
