@@ -47,6 +47,12 @@ let thinkInfo=null, lastSearch=null; // {depth,eval,nodes,pv} / last AI search s
 // page hide. Limits: TT is 32MB finite, old entries are replaced;
 // a dump reflects the last completed dump, not the final instant.
 let ttBytes=null, ttRestored=false, lastTTDump=0, ttDumpTimer=null;
+// 3.9: accumulated past-computation records (bundled opening records
+// plus every search this browser has run). Stored as one file in
+// IndexedDB next to the TT dump; the worker seeds it from the bundled
+// file on first use. Cap and pruning live in app-worker.js (16MB raw;
+// over the cap, shallow records go first, determined labels stay).
+let dbBytes=null, dbInfo=null;
 let ttDirty=false; // searches since last TT dump; no dump when unchanged
 // Battery (2026-12-21 measured): a hidden tab kept realtime search
 // running at full rate (28 slices/12s, ~9,300 progress messages).
@@ -64,6 +70,8 @@ function idbOpen(){ return new Promise(res=>{
   }catch(e){ res(null); } }); }
 function idbPut(k,v){ if(!idb) return;
   try{ idb.transaction('kv','readwrite').objectStore('kv').put(v,k); }catch(e){} }
+function idbDelete(k){ if(!idb) return;
+  try{ idb.transaction('kv','readwrite').objectStore('kv').delete(k); }catch(e){} }
 function idbGet(k){ return new Promise(res=>{ if(!idb) return res(null);
   try{ const r=idb.transaction('kv').objectStore('kv').get(k);
     r.onsuccess=()=>res(r.result||null); r.onerror=()=>res(null);
@@ -72,9 +80,10 @@ async function loadReuseStore(){
   idb=await idbOpen();
   if(!idb){ reuseLoaded=true;
     if(worker&&workerReady&&!ttLoadSent){ ttLoadSent=true;
-      try{ worker.postMessage({type:'loadTT',bytes:null}); }catch(e){} }
+      try{ worker.postMessage({type:'loadTT',bytes:null,dbBytes}); }catch(e){} }
     return; }
   const tt=await idbGet('tt'); if(tt) ttBytes=tt;
+  const db=await idbGet('db'); if(db) dbBytes=db;
   const recs=await idbGet('posCache');
   // Version 1 (bare array) may contain mate bounds leaked from
   // candidate progress lines (2026-12-24 photo position: -M8
@@ -99,7 +108,7 @@ async function loadReuseStore(){
   Reuse.prune(posCache,POS_CACHE_LIMIT,POS_CACHE_TARGET);
   reuseLoaded=true;
   if(worker&&workerReady&&!ttLoadSent){ ttLoadSent=true;
-    try{ worker.postMessage({type:'loadTT',bytes:ttBytes}); }catch(e){} }
+    try{ worker.postMessage({type:'loadTT',bytes:ttBytes,dbBytes}); }catch(e){} }
 }
 function scheduleTTDump(){
   if(!ttDirty) return; // unchanged TT: dumping again is pure waste
@@ -148,15 +157,17 @@ if(typeof addEventListener!=='undefined'){
     });
 }
 function startWorker(){
-  workerReady=false; ttLoadSent=false; worker=new Worker('app-worker.js?v=5');
+  workerReady=false; ttLoadSent=false; worker=new Worker('app-worker.js?v=6');
   worker.onmessage=ev=>{ const d=ev.data;
     if(d.type==='ready'){ workerReady=true;
       // Restore all past computation (TT dump) before any search;
       // worker queues searches until this arrives.
       if(reuseLoaded&&!ttLoadSent){ ttLoadSent=true;
-        try{ worker.postMessage({type:'loadTT',bytes:ttBytes}); }catch(e){} }
+        try{ worker.postMessage({type:'loadTT',bytes:ttBytes,dbBytes}); }catch(e){} }
       render(); maybeAI(); maybeRealtime(); }
     else if(d.type==='ttDump'&&d.bytes){ ttBytes=d.bytes; idbPut('tt',d.bytes); }
+    else if(d.type==='dbDump'&&d.bytes){ dbBytes=d.bytes; idbPut('db',d.bytes); }
+    else if(d.type==='dbLoaded'){ dbInfo=d; renderDbNote(); }
     else if(d.type==='ttLoaded'){ ttRestored=!!d.ok; }
     else if(d.type==='progress'&&pending&&d.id===pending.id&&pending.kind==='realtime'){
       onRealtimeProgress(d.line);
@@ -217,7 +228,7 @@ async function openingSearch(moves,budget,label){
   const search=Analysis.parseSearch(r.lines||[]);
   cacheSearchResult(moves,search,budget);
   lastSearch={move:label,budget,nodes:search.totalNodes,wallMs:r.wallMs,
-    eval:Analysis.score(search.bestEval),provisional:false};
+    eval:Analysis.score(search.bestEval),provisional:false,dbCuts:r.dbCuts||0};
   return search;
 }
 function taraLegal(x,y){
@@ -385,7 +396,7 @@ async function maybeAI(){
         lastSearch={move:Rules.coordName(placed.x,placed.y),budget,
           color:idx%2===0?Rules.BLACK:Rules.WHITE,
           nodes:r.nodes!=null?r.nodes:(nm?+nm[1]*1000:null),wallMs:r.wallMs,
-          eval:parseEval(r.evalLine),provisional:!!r.interrupted,
+          eval:parseEval(r.evalLine),provisional:!!r.interrupted,dbCuts:r.dbCuts||0,
           reuse:decision.action==='instant'?
             {kind:'mate',recordBudget:record.budget||0,
              ponder:record.source==='ponder'}:
@@ -602,7 +613,9 @@ function render(){
        '、過去の計算（'+(lastSearch.reuse.ponder?'先読み':'記録')+
        lastSearch.reuse.recordBudget.toLocaleString()+
        '局面）を使って深く読んだ':
-     '、探索完了')+'。'+budgetNote:
+     '、探索完了')+
+    (lastSearch.dbCuts>0?'、過去の解析記録を使って深く読んだ':'')+
+    '。'+budgetNote:
     budgetNote;
   const ac=$('aivaiCtl');
   if(ac){ ac.style.display=state.mode==='aivai'?'':'none';
@@ -2033,6 +2046,17 @@ $('anaLevel').onchange=()=>{ anaLevel=$('anaLevel').value;
 $('anaAll').onclick=runWholeAnalysis;
 $('anaClear').onclick=()=>{ clearAnaCache();
   $('anaProgress').textContent='保存した分析結果を消去した。'; renderAnalysis(); };
+// 3.9: accumulated records note + clear (back to bundled records only)
+function renderDbNote(){ const el=$('dbNote'); if(!el) return;
+  el.textContent=dbInfo&&dbInfo.ok?
+    '過去の解析記録：'+dbInfo.records.toLocaleString()+'件'+
+    (dbInfo.source==='saved'?'（このブラウザで貯めた分を含む）':'（同梱の序盤記録）')+
+    '。対局・分析・先読みなど全ての探索結果を貯めて、次から深く読むのに使う。':
+    '過去の解析記録：読み込めなかったため、記録なしで動いている。'; }
+if($('dbClear')) $('dbClear').onclick=()=>{
+  dbBytes=null; idbDelete('db');
+  try{ worker.postMessage({type:'resetDB'}); }catch(e){}
+  const el=$('dbNote'); if(el) el.textContent='貯めた解析記録を消去した。同梱の序盤記録だけに戻る。'; };
 $('anaResume').onclick=runWholeAnalysis;
 $('anaStop').onclick=()=>{
   if(!pending||pending.kind!=='analyze') return;

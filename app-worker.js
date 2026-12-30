@@ -1,6 +1,6 @@
 // Rapfi WASM worker for play and analysis. GPL-3.0-or-later.
 importScripts('rapfi-single-simd128.js');
-let mod=null, lines=[], curId=null, ttReady=false, queued=[];
+let mod=null, lines=[], curId=null, ttReady=false, queued=[], dbEnabled=false;
 let lastProgressAt=0, pendingProgress={}, curPvIdx=-1;
 // TT dump/load via FS_createDevice char device (FS.readFile not
 // exported by the glue; verified in Node: 500k search dump 2.2MB,
@@ -36,7 +36,107 @@ async function init(){
   postMessage({type:'ready',initMs:Math.round(performance.now()-t0)});
 }
 init().catch(e=>postMessage({type:'error',message:String(e&&e.message||e)}));
-function loadTT(bytes){
+// 3.9: past-computation database. One file holds the bundled opening
+// records plus everything this browser has searched since (play at any
+// budget, opening, analysis, realtime, hint, pondering, editor): the
+// engine writes records during every search and queries them in the
+// first 6 plies, skipping already-computed parts to read deeper.
+// The set budget still counts newly searched nodes only. A missing or
+// broken file never stops play: the search simply runs without records.
+const DB_CAP_BYTES=16*1024*1024;
+function pruneDB(buf){
+  if(buf.length<=DB_CAP_BYTES) return buf;
+  // Raw YixinDB: u32 count, then (u16 keyLen, key, u16 recLen, rec).
+  // rec[0]=label, i16 at rec+3 = depth<<2|bound. Over the cap, keep
+  // determined labels and deeper records first (same rule that made
+  // the bundled file), raising the depth bar until it fits.
+  try{
+    const dv=new DataView(buf.buffer,buf.byteOffset,buf.byteLength);
+    const n=dv.getUint32(0,true); let off=4; const recs=[];
+    for(let i=0;i<n;i++){ const klen=dv.getUint16(off,true); off+=2;
+      const key=buf.subarray(off,off+klen); off+=klen;
+      const rlen=dv.getUint16(off,true); off+=2;
+      const rec=buf.subarray(off,off+rlen); off+=rlen;
+      recs.push([key,rec]); }
+    if(off!==buf.length) return null;
+    for(const minDepth of [15,18,21,24,27,30]){
+      const keep=recs.filter(([k,r])=>r.length>=5&&
+        ('wld'.includes(String.fromCharCode(r[0]))||
+         (new DataView(r.buffer,r.byteOffset,r.byteLength).getInt16(3,true)>>2)>=minDepth));
+      let size=4; for(const [k,r] of keep) size+=4+k.length+r.length;
+      if(size>DB_CAP_BYTES&&minDepth<30) continue;
+      const out=new Uint8Array(size); const odv=new DataView(out.buffer);
+      odv.setUint32(0,keep.length,true); let o=4;
+      for(const [k,r] of keep){ odv.setUint16(o,k.length,true); o+=2;
+        out.set(k,o); o+=k.length; odv.setUint16(o,r.length,true); o+=2;
+        out.set(r,o); o+=r.length; }
+      return out;
+    }
+  }catch(e){}
+  return null;
+}
+function validDB(buf){
+  // A garbage file made the engine spend 174s "loading" 0 records
+  // (measured 2026-12-30), so never hand it an unchecked file.
+  if(!buf||buf.length<8) return false;
+  if(buf[0]===0x04&&buf[1]===0x22&&buf[2]===0x4d&&buf[3]===0x18)
+    return true; // LZ4 frame (the bundled file)
+  try{ // raw format: walk the records, must end exactly at EOF
+    const dv=new DataView(buf.buffer,buf.byteOffset,buf.byteLength);
+    const n=dv.getUint32(0,true);
+    if(!n||n>4000000) return false;
+    let off=4;
+    for(let i=0;i<n;i++){ const klen=dv.getUint16(off,true); off+=2+klen;
+      const rlen=dv.getUint16(off,true); off+=2+rlen;
+      if(off>buf.length) return false; }
+    return off===buf.length;
+  }catch(e){ return false; }
+}
+async function setupDB(userBytes){
+  dbEnabled=false;
+  let bytes=userBytes&&(userBytes.length||userBytes.byteLength)?
+    new Uint8Array(userBytes):null;
+  if(bytes&&!validDB(bytes)) bytes=null; // broken saved file: reseed
+  let source=bytes?'saved':'bundled';
+  if(!bytes){
+    try{ const r=await fetch('rapfi-records.db?v=1');
+      if(r.ok) bytes=new Uint8Array(await r.arrayBuffer());
+    }catch(e){}
+  }
+  if(!bytes||!validDB(bytes)){ postMessage({type:'dbLoaded',ok:false}); return; }
+  try{
+    try{mod.FS_unlink('/rapfi.db');}catch(e){}
+    mod.FS_createDataFile('/','rapfi.db',bytes,true,true);
+    lines=[]; mod.sendCommand('START 15');
+    mod.sendCommand('INFO usedatabase 1');
+    mod.sendCommand('INFO database_readonly 0');
+    const m=/Loaded Yixin database \((\d+) records\)/.exec(lines.join('\n'));
+    dbEnabled=!!m&&+m[1]>0;
+    postMessage({type:'dbLoaded',ok:dbEnabled,source,
+      records:m?+m[1]:0,bytes:bytes.length});
+    if(!dbEnabled){ // broken file: drop it, play on without records
+      try{mod.sendCommand('INFO usedatabase 0');}catch(e){}
+      try{mod.FS_unlink('/rapfi.db');}catch(e){}
+    }
+  }catch(e){ postMessage({type:'dbLoaded',ok:false}); }
+}
+function dumpDB(){
+  if(!dbEnabled){ postMessage({type:'dbDump',bytes:null}); return; }
+  try{
+    lines=[]; mod.sendCommand('YXSAVEDATABASE');
+    let buf=mod.FS.readFile('/rapfi.db');
+    buf=pruneDB(buf);
+    if(!buf){ postMessage({type:'dbDump',bytes:null}); return; }
+    const out=buf.slice();
+    postMessage({type:'dbDump',bytes:out.buffer},[out.buffer]);
+  }catch(e){ postMessage({type:'dbDump',bytes:null}); }
+}
+async function resetDB(){
+  try{mod.sendCommand('INFO usedatabase 0');}catch(e){}
+  try{mod.FS_unlink('/rapfi.db');}catch(e){}
+  await setupDB(null); // back to the bundled records only
+}
+function loadTT(bytes,dbBytes){
   let ok=false;
   if(bytes&&(bytes.length||bytes.byteLength)){
     try{ let idx=0; const buf=new Uint8Array(bytes);
@@ -46,9 +146,11 @@ function loadTT(bytes){
       ok=lines.some(l=>l.includes('loaded successfully'));
     }catch(e){}
   }
-  ttReady=true;
-  postMessage({type:'ttLoaded',ok});
-  const q=queued; queued=[]; q.forEach(runSearch);
+  setupDB(dbBytes).then(()=>{
+    ttReady=true;
+    postMessage({type:'ttLoaded',ok});
+    const q=queued; queued=[]; q.forEach(runSearch);
+  });
 }
 function dumpTT(){
   try{ const captured=[];
@@ -79,12 +181,17 @@ function runSearch(d){
   pendingProgress={};
   const move=lines.filter(l=>/^\d+,\d+$/.test(l)).pop()||'';
   const evalLine=lines.filter(l=>l.startsWith('INFO EVAL')).pop()||'';
-  postMessage({type:'result',id:d.id,wallMs:Math.round(performance.now()-t0),move,evalLine,lines});
+  let dbHits=0,dbCuts=0;
+  if(dbEnabled){ const keep=lines; lines=[]; send('YXDBSTATS');
+    const m=/DBSTATS hits=(\d+) cuts=(\d+)/.exec(lines.join('\n'));
+    if(m){ dbHits=+m[1]; dbCuts=+m[2]; } lines=keep; }
+  postMessage({type:'result',id:d.id,wallMs:Math.round(performance.now()-t0),move,evalLine,lines,dbHits,dbCuts});
 }
 onmessage=ev=>{
   const d=ev.data; if(!mod) return;
-  if(d.type==='loadTT'){ loadTT(d.bytes); return; }
-  if(d.type==='dumpTT'){ if(ttReady) dumpTT(); return; }
+  if(d.type==='loadTT'){ loadTT(d.bytes,d.dbBytes); return; }
+  if(d.type==='dumpTT'){ if(ttReady){ dumpTT(); dumpDB(); } return; }
+  if(d.type==='resetDB'){ if(ttReady) resetDB(); return; }
   if(d.type!=='search'&&d.type!=='analyze') return;
   if(!ttReady){ queued.push(d); return; }
   runSearch(d);
