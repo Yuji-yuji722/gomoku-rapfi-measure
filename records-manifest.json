@@ -1,196 +1,232 @@
 {
- "version": "d047057dac2a8bc9",
+ "version": "ebe31631117a25e1",
  "min_depth": 15,
- "records": 949263,
- "labels": 194042,
- "total_bytes": 38464860,
+ "records": 1179649,
+ "labels": 251913,
+ "total_bytes": 53669265,
  "chunks": [
   {
    "file": "records-000.db",
-   "records": 49420,
-   "bytes": 1999961,
-   "sha256": "6a212de137233b92399ed6649e35d7b8776a4aa21448b80af5709c0918275d80"
+   "records": 44008,
+   "bytes": 1999965,
+   "sha256": "c7b4185c3379ba5e217eabc35346e91dfdca42c5cea8bda4b5d77196ed982493"
   },
   {
    "file": "records-001.db",
-   "records": 49316,
-   "bytes": 1999965,
-   "sha256": "7dc431c7a2197408b1b5799e9f3051cafbc2a01cdeae8f6634d1a74676aa69a4"
+   "records": 43967,
+   "bytes": 1999993,
+   "sha256": "6eb95705fae8b706783d88003dcfee9d253c2431b1b3bb3f6504cd965c5475d0"
   },
   {
    "file": "records-002.db",
-   "records": 49375,
-   "bytes": 1999983,
-   "sha256": "305a2779cc557013b7da6a6039c5767493875d516c9646dd2f1e5458809d7e03"
+   "records": 43867,
+   "bytes": 1999955,
+   "sha256": "1bc75de65e7bceda73e808e1a00234df4e6a90f79c6349f40f39622850624de8"
   },
   {
    "file": "records-003.db",
-   "records": 49405,
-   "bytes": 1999999,
-   "sha256": "f18045f7f648ee9514c005e653270915f1e91af76f1e07c103f3bbc043f7912a"
+   "records": 43936,
+   "bytes": 1999981,
+   "sha256": "89532ec5250cd0d6622dbb03f33fe79cd9e32330d0deb8da05dd5b5f01ac1996"
   },
   {
    "file": "records-004.db",
-   "records": 49415,
-   "bytes": 1999971,
-   "sha256": "54981ec076c4e3c109055db97a1f270ecf1a1e85f2ccf98e2aff14f8e9026d42"
+   "records": 43985,
+   "bytes": 1999951,
+   "sha256": "6ae983ce97f1a3fe819c3cb4c4828997bb93cb36924a78b823318e8517da3c62"
   },
   {
    "file": "records-005.db",
-   "records": 49244,
-   "bytes": 1999967,
-   "sha256": "60b1e2e353c342cba1c4df578cabd7f35b7471a650fb5f0e43453c2e9200b02b"
+   "records": 44007,
+   "bytes": 1999997,
+   "sha256": "4e0bfedc49c38a63ba14dd9e60bfd78af21d280b996f396de9a4d68611febc22"
   },
   {
    "file": "records-006.db",
-   "records": 49270,
-   "bytes": 1999943,
-   "sha256": "0ec02acf1dd97b1559fb6c7365141b3e8474b526fe39a8ee89b424d27b2a65b0"
+   "records": 43973,
+   "bytes": 1999995,
+   "sha256": "759845fe5e68dc7cdddf5ac80c294a63953a63318151b97773b72808e2c1f389"
   },
   {
    "file": "records-007.db",
-   "records": 49361,
-   "bytes": 1999959,
-   "sha256": "35e50d6d51d9c1edd8689b9230cc83d925a7b904e74fc99e518e6707f557a490"
+   "records": 43930,
+   "bytes": 1999995,
+   "sha256": "e9a6cc3c19788b071cf10e648c6a18df41726745622a09fbcb0ceca759a59eac"
   },
   {
    "file": "records-008.db",
-   "records": 49322,
-   "bytes": 1999961,
-   "sha256": "a9f655c4c3858421deb43bbfb6a115c397efc0b3f8b5a4aca59ffaba10b62228"
+   "records": 43825,
+   "bytes": 1999963,
+   "sha256": "e222aaca66585c81b0f90d38b87902830af4b85dd213bb8ff1d6d487f25e6169"
   },
   {
    "file": "records-009.db",
-   "records": 49332,
-   "bytes": 1999967,
-   "sha256": "4b10bc18445381e7ac26bd434a41c07c2446f140b651d5c275698c17eee203ef"
+   "records": 43933,
+   "bytes": 1999965,
+   "sha256": "a05bf222b477ecc2a2dd493dc1f9743e9a649641bcfbbfbb275ec2916dc51339"
   },
   {
    "file": "records-010.db",
-   "records": 49397,
-   "bytes": 1999993,
-   "sha256": "0eb7e7d6c4e16810b9cca978fc520a0c46b4f8ad7cdc923e906dd5e4d3267acc"
+   "records": 44005,
+   "bytes": 1999991,
+   "sha256": "28674d5ab3844f6f9ae3a1802da351a8372fa2edeba344e56c183266144129bf"
   },
   {
    "file": "records-011.db",
-   "records": 49248,
-   "bytes": 1999971,
-   "sha256": "fe7f35ab487981602ddaf8584bd5e78b87f92fc4a4a6b254c6f9db3b0d6144e1"
+   "records": 43974,
+   "bytes": 1999983,
+   "sha256": "94ddfc381cf685b9099409cd55f1a52c408c766df81e70b6e7e17f1a3f247d3c"
   },
   {
    "file": "records-012.db",
-   "records": 49379,
-   "bytes": 1999989,
-   "sha256": "7eb08aaa353a27e78cd77a0e51132d5623ec63ea6c7eba4664d04127371b7700"
+   "records": 43907,
+   "bytes": 1999999,
+   "sha256": "ee70fa36b9252e2938b66653fed68cc21ba401f106fe0b6e63e6d1511bcb570a"
   },
   {
    "file": "records-013.db",
-   "records": 49453,
-   "bytes": 1999979,
-   "sha256": "22caae7691983ff58c7c077a1486fb7cb0d0843707f1245141a869388bc4241a"
+   "records": 43946,
+   "bytes": 1999957,
+   "sha256": "e0803bb97b71327fa859b2c9484f2b27fcb6440ee99b5285c131a23ba41ea4eb"
   },
   {
    "file": "records-014.db",
-   "records": 49405,
-   "bytes": 1999997,
-   "sha256": "38cf42c361ce3a9c64e2fff14a23c602c3f653d5f7f8a0e11b4b70eba192d8d4"
+   "records": 44027,
+   "bytes": 1999983,
+   "sha256": "0e029e77ad79a099855b55c599cf5257b517c20ff97728d452df91d49bc03e6d"
   },
   {
    "file": "records-015.db",
-   "records": 49389,
-   "bytes": 1999981,
-   "sha256": "78340f53b75366eaf781729f8af0f94405b09a2efb3ef5b726de17020b8bb7a8"
+   "records": 43915,
+   "bytes": 1999967,
+   "sha256": "91ba3d3c5a6fe69af2db12929f1985eb7e85dffcbd70310cd50a32c6930a2755"
   },
   {
    "file": "records-016.db",
-   "records": 49393,
-   "bytes": 1999973,
-   "sha256": "02c883e1c349b3abb19f3435247921943f4f732fc54bcfdbc73e07a547f7176e"
+   "records": 43915,
+   "bytes": 1999949,
+   "sha256": "cfb0ba8532376e7ed0063b60e0b4dc2a3b28038ac5aa9acbd2dcf61f7d31e63f"
   },
   {
    "file": "records-017.db",
-   "records": 49366,
-   "bytes": 1999973,
-   "sha256": "889b2e3870d9ab71fd473435cc1bd9953bc0edd388da3e8cd5d2545cc98bf47a"
+   "records": 43932,
+   "bytes": 1999991,
+   "sha256": "b1f6b69b6b1ade51a2202b61e308a8d5bd5ac5afcd8a495bbf673c4f2ef95864"
   },
   {
    "file": "records-018.db",
-   "records": 49270,
-   "bytes": 1999973,
-   "sha256": "7dd5135701c1e373f3bcede0e37a34c73888b239725f89a513481cd426ad479d"
+   "records": 43994,
+   "bytes": 1999971,
+   "sha256": "74b938d11aeaac46f4c1b7c23a8a7494618a9b3a3dfd2686d2b452e5e8898b21"
   },
   {
    "file": "records-019.db",
-   "records": 11503,
-   "bytes": 465355,
-   "sha256": "6b109aac9baa31f65ecda53ee71d341628eb93912f6bec75ffa134c09bf918a5"
+   "records": 43986,
+   "bytes": 1999983,
+   "sha256": "b9856bb9ad6eed2584147916398c9e2da6cd76caea961982859d8cf76a88352c"
+  },
+  {
+   "file": "records-020.db",
+   "records": 44009,
+   "bytes": 1999981,
+   "sha256": "7cec4c56d2d372b45bef435bc3bec981b48337c9df06d88585fa83854507478c"
+  },
+  {
+   "file": "records-021.db",
+   "records": 43986,
+   "bytes": 1999999,
+   "sha256": "82f802bf272bffa44312f5982f1e4ee046c0b7a1e8da9bde6fb9776750b87aba"
+  },
+  {
+   "file": "records-022.db",
+   "records": 44081,
+   "bytes": 1999955,
+   "sha256": "2072c75a170dd8e945975c5e8bbc3e5675b78f3ccf15ea6e9b3ddd0ab214a3e1"
+  },
+  {
+   "file": "records-023.db",
+   "records": 43977,
+   "bytes": 1999981,
+   "sha256": "bec162792d15be0e9e5bb8b8c134e37db1d82ed8844bb5bd3fedaefba0c4b377"
+  },
+  {
+   "file": "records-024.db",
+   "records": 43958,
+   "bytes": 1999995,
+   "sha256": "0a78a466920e47dee41b197f7ec9f6a96f418831fbadc8ba91acfcc9c55818af"
+  },
+  {
+   "file": "records-025.db",
+   "records": 43952,
+   "bytes": 1999971,
+   "sha256": "da5cc5f0dee497eb67b70d44063d18e4637344fc239e58b40ea286ad7b4ccf12"
+  },
+  {
+   "file": "records-026.db",
+   "records": 36654,
+   "bytes": 1669849,
+   "sha256": "6e7bc45ef892228db61363d4908843454454e5f2564ddd5a34f48cd3dcd306b7"
   }
  ],
  "delta": {
-  "from_version": "84a4d61ae72bb0a7",
-  "records": 342896,
-  "labels": 77417,
-  "total_bytes": 17537061,
+  "from_version": "d047057dac2a8bc9",
+  "records": 239214,
+  "labels": 57983,
+  "total_bytes": 15730514,
   "chunks": [
    {
     "file": "records-delta-000.db",
-    "records": 39122,
-    "bytes": 1999967,
-    "sha256": "231cdb254c042e2c6f87fb8b89f6e9b78d0d7d0ef60bccb631e1002f7984551f"
+    "records": 30410,
+    "bytes": 1999965,
+    "sha256": "a1fea6eb32abc27f794932cf4b4a02e5fce2c4fc18890377b705ad6e49c6f60b"
    },
    {
     "file": "records-delta-001.db",
-    "records": 39143,
-    "bytes": 1999963,
-    "sha256": "d36ccc122f1775797afdc11ee7101f288a8abd1f60e5203d9804815a68d4a138"
+    "records": 30415,
+    "bytes": 1999951,
+    "sha256": "49f137e25d38f0b34b55bebeee702e2db11932277c0f6d3df7f61a7e2c4916fc"
    },
    {
     "file": "records-delta-002.db",
-    "records": 39061,
-    "bytes": 1999951,
-    "sha256": "8bdde9ed67e25e62825cadda2add83a6b7bfd0c4e1f17dfa6f66d9b736aab4ca"
+    "records": 30400,
+    "bytes": 1999975,
+    "sha256": "625e109cc543a8ba300ff563c22e2f9d3e658d5fde55072f2ea8394ca925f060"
    },
    {
     "file": "records-delta-003.db",
-    "records": 39102,
-    "bytes": 1999949,
-    "sha256": "898b6493e537e4f702e8b334011b5107843bb0116911027bf9c2d7f0e2199655"
+    "records": 30427,
+    "bytes": 1999967,
+    "sha256": "c55ef2e0726441e002e7262c9b9f6eb0a1c9a8e23e5b805c76cdd3d5934aa351"
    },
    {
     "file": "records-delta-004.db",
-    "records": 39111,
-    "bytes": 1999945,
-    "sha256": "17db920f4062fcfe5a8c6f220405c8a45902d95af2cd706e1bc0ddfbe22532c1"
+    "records": 30448,
+    "bytes": 1999975,
+    "sha256": "427afcdfd3a44449f59e0007aec7dcfdf570f2ffe6e3302089205850604249f6"
    },
    {
     "file": "records-delta-005.db",
-    "records": 39112,
-    "bytes": 1999955,
-    "sha256": "83bef63859814b6db935e70200d646c81ed9fafa4dbe99d2ea8acb80e001712b"
+    "records": 30421,
+    "bytes": 1999969,
+    "sha256": "2cfa1a4fcb5489aede1ced8c72a54d3ab8ad84d89da7271fd504ebea1569248a"
    },
    {
     "file": "records-delta-006.db",
-    "records": 39118,
-    "bytes": 1999959,
-    "sha256": "df885cb51be06a54c37aea281d62f500a0304caacb673e539e1e46f25e30b9c6"
+    "records": 30401,
+    "bytes": 1999953,
+    "sha256": "f4088d822e4d4d6c5ed03c8f0646b73f36d376c5ce7a217d780044b0ee6f8417"
    },
    {
     "file": "records-delta-007.db",
-    "records": 39095,
-    "bytes": 1999983,
-    "sha256": "61ca1cad24f264e8d469548dcd488e364b8e08ada37734ecb100d7a7a284007b"
-   },
-   {
-    "file": "records-delta-008.db",
-    "records": 30032,
-    "bytes": 1537389,
-    "sha256": "7e6cad5e5237df10b4d4bde178ce2c92af685653574b9f3373006e3e5947818e"
+    "records": 26292,
+    "bytes": 1730759,
+    "sha256": "c6c23eeba6d4ad68d682de22cb027b27982364d800d9e388738fcdc53b045893"
    }
   ]
  },
- "computed_positions": 12590,
+ "computed_positions": 17733,
  "queue_total": 35769,
- "updated_at": "2026-12-31T08:52:41+09:00",
+ "updated_at": "2026-12-31T12:54:04+09:00",
  "engine": {
   "name": "Rapfi",
   "version": "0.44.1",
