@@ -58,7 +58,7 @@ let ttBytes=null, ttRestored=false, lastTTDump=0, ttDumpTimer=null;
 // merged as determined labels only, or converted, by the worker.
 // The worker seeds the file from the bundled records on first use.
 // Size is managed by
-// the depth bar in app-worker.js, not a hard cap: only past a 32MB
+// the depth bar in app-worker.js, not a hard cap: only past a 128MB
 // soft limit are shallow records pruned (bar 15 -> 18 -> ...,
 // determined labels stay). See the note by renderDbNote below.
 let dbBytes=null, dbInfo=null, dbVersion=null, dbMeta=null;
@@ -171,7 +171,7 @@ if(typeof addEventListener!=='undefined'){
     });
 }
 function startWorker(){
-  workerReady=false; ttLoadSent=false; worker=new Worker('app-worker.js?v=9');
+  workerReady=false; ttLoadSent=false; worker=new Worker('app-worker.js?v=10');
   worker.onmessage=ev=>{ const d=ev.data;
     if(d.type==='ready'){ workerReady=true;
       // Restore all past computation (TT dump) before any search;
@@ -2122,11 +2122,11 @@ $('anaClear').onclick=()=>{ clearAnaCache();
 // aggregated records). The count is the number the engine actually
 // loaded, so it matches what is in use; no strength claim is made.
 // Size note: there is no hard cap any more. Only when the saved
-// file passes 32MB does the worker prune by raising the kept-depth
-// bar (15 -> 18 -> ..., labels always kept); 32MB is well above the
-// expected aggregated set (~11MB) plus bundled records, and past it
-// load time, merge memory and iPhone Safari quota eviction become
-// the risk (iPhone unmeasured; see app-worker.js).
+// file passes 128MB does the worker prune by raising the kept-depth
+// bar (labels always kept); the aggregated set alone was 38.5MB at
+// 12,590 of 35,769 positions, and past the limit load time, merge
+// memory and iPhone Safari quota eviction become the risk (iPhone
+// unmeasured; see app-worker.js).
 function renderDbNote(){ const el=$('dbNote'); if(!el) return;
   const parts=[];
   if(dbInfo&&dbInfo.source==='bundled') parts.push('同梱の序盤記録');

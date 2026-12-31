@@ -50,18 +50,21 @@ init().catch(e=>postMessage({type:'error',message:String(e&&e.message||e)}));
 // file itself reseeds from the bundled records.
 //
 // Size is managed by the depth bar, not a hard cap (the old 16MB cap
-// is gone). The file may grow past the old cap as aggregated chunks
-// accumulate; only when it passes DB_SOFT_LIMIT_BYTES do we prune,
-// raising the kept-depth bar 15 -> 18 -> ... (determined labels are
-// always kept, even if they alone pass the limit). The 32MB figure:
-// the aggregated set is estimated at ~11MB (depth>=15, 3.10 report)
-// and the bundled raw file is ~2.9MB, so normal use stays well under
-// it; beyond it, engine load time and merge memory grow with the
+// is gone). The file may grow as aggregated chunks accumulate; only
+// when it passes DB_SOFT_LIMIT_BYTES do we prune, raising the
+// kept-depth bar a step at a time (determined labels are always
+// kept, even if they alone pass the limit). The limit is 128MB: the
+// aggregated set alone was already 38.5MB at 12,590 of 35,769
+// positions (2026-12-31), so the old 32MB figure pruned the merged
+// 1,065,768 records down to 379,486 -- throwing away most of what
+// aggregation exists to keep. The finished set is of order 100MB.
+// Past the limit, engine load time and merge memory grow with the
 // file, and iPhone Safari may evict the whole IndexedDB store under
-// quota pressure (the same reason posCache is capped in app.js).
+// quota pressure (the same reason posCache is capped in app.js);
+// eviction only reseeds and re-merges, it does not stop play.
 // iPhone load time/memory is unmeasured, so revisit this number
 // after a real-device check. Same note sits by renderDbNote in app.js.
-const DB_SOFT_LIMIT_BYTES=32*1024*1024;
+const DB_SOFT_LIMIT_BYTES=128*1024*1024;
 // Compatibility epochs of this build (db-version-design.md). Records
 // computed under another eval_epoch must not cut the search (their
 // values/depths use an old scale); determined labels (w/l/d) may
@@ -198,7 +201,7 @@ function pruneDB(buf,limit){
   // Over the soft limit only: raise the depth bar until it fits.
   // Determined labels stay at every bar; if even the deepest bar
   // does not fit, that result is kept as is (no hard cap).
-  for(const minDepth of [15,18,21,24,27,30,33,36,39,42,45]){
+  for(const minDepth of [15,16,17,18,20,22,24,27,30,33,36,39,42,45]){
     const keep=new Map();
     for(const [ks,rec] of map){
       if(rec.length<5) continue;
@@ -430,7 +433,34 @@ function validateManifest(m){
       sha256:c.sha256,eval_epoch:ce,label_epoch:cl,
       engine:cEngine,weights:cWeights});
   }
-  return {version,chunks,engine,weights,
+  // Optional delta: only the records new or better than the
+  // previous published version, for a browser that already merged
+  // that version in full. A malformed delta is ignored (the full
+  // chunks are read instead), never a reason to drop the manifest.
+  let delta=null;
+  if(m.delta&&typeof m.delta==='object'&&
+     (typeof m.delta.from_version==='string'||
+      typeof m.delta.from_version==='number')&&
+     String(m.delta.from_version)&&
+     String(m.delta.from_version)!==version&&
+     Array.isArray(m.delta.chunks)&&m.delta.chunks.length){
+    const dchunks=[];
+    let ok=true;
+    for(const c of m.delta.chunks){
+      if(!c||typeof c.file!=='string'||
+         !/^records-delta-\d+\.db$/.test(c.file)||
+         !Number.isInteger(c.records)||c.records<0||
+         !Number.isInteger(c.bytes)||c.bytes<=0||
+         typeof c.sha256!=='string'||
+         !/^[0-9a-f]{64}$/i.test(c.sha256)){ ok=false; break; }
+      dchunks.push({file:c.file,records:c.records,bytes:c.bytes,
+        sha256:c.sha256,eval_epoch:evalEpoch,label_epoch:labelEpoch,
+        engine,weights});
+    }
+    if(ok) delta={from_version:String(m.delta.from_version),
+      chunks:dchunks};
+  }
+  return {version,chunks,delta,engine,weights,
     eval_epoch:evalEpoch,label_epoch:labelEpoch};
 }
 function chunkMergeMode(chunk){
@@ -549,7 +579,7 @@ function postDbLoaded(state,saveBytes,saveMeta,mergeError,merging){
   if(saveMeta){ msg.meta=saveMeta; msg.version=saveMeta.merged_version; }
   postMessage(msg,transfer);
 }
-async function mergeChunksInBackground(gen,state,manifest,mode,saved){
+async function mergeChunksInBackground(gen,state,manifest,mode,saved,chunkList){
   // Read the chunks one at a time (the next fetch starts while the
   // current chunk is parsed and folded in), so memory holds one
   // chunk map plus the accumulated records, not every chunk map.
@@ -557,17 +587,18 @@ async function mergeChunksInBackground(gen,state,manifest,mode,saved){
   // records are picked up by dumping the engine file at the end,
   // so nothing searched during the merge is lost. A reset bumps
   // the generation and this merge abandons its result.
-  const modes=manifest.chunks.map(chunkMergeMode);
+  const chunks=chunkList||manifest.chunks;
+  const modes=chunks.map(chunkMergeMode);
   const accum=new Map();
   let effective=0;
-  let nextFetch=manifest.chunks.length?
-    fetchChunkBuffer(manifest,manifest.chunks[0]):null;
-  for(let i=0;i<manifest.chunks.length;i++){
+  let nextFetch=chunks.length?
+    fetchChunkBuffer(manifest,chunks[0]):null;
+  for(let i=0;i<chunks.length;i++){
     const buf=await nextFetch;
-    nextFetch=i+1<manifest.chunks.length?
-      fetchChunkBuffer(manifest,manifest.chunks[i+1]):null;
+    nextFetch=i+1<chunks.length?
+      fetchChunkBuffer(manifest,chunks[i+1]):null;
     if(gen!==dbGeneration) return;
-    const map=parseChunk(manifest.chunks[i],buf);
+    const map=parseChunk(chunks[i],buf);
     effective+=modes[i]==='full'?map.size:
       modes[i]==='labels-only'?
         [...map.values()].filter(isDeterminedLabel).length:0;
@@ -732,7 +763,14 @@ async function setupDB(userBytes,savedVersion,savedMeta){
         merging=true;
         const gen=++dbGeneration;
         const state={source,records,aggregated,mergedMode,bytes};
-        dbMergePromise=mergeChunksInBackground(gen,state,manifest,mode,saved)
+        // Already merged the previous version in full: the delta
+        // (new or better records only) is enough, and much smaller
+        // than the whole set. Anything else reads the full chunks.
+        const chunkList=source==='saved'&&mergedMode==='full'&&
+          manifest.delta&&
+          manifest.delta.from_version===mergedVersion?
+          manifest.delta.chunks:null;
+        dbMergePromise=mergeChunksInBackground(gen,state,manifest,mode,saved,chunkList)
           .catch(e=>{
             if(gen!==dbGeneration) return;
             // Keep the current records; retry next startup. The
