@@ -171,7 +171,7 @@ if(typeof addEventListener!=='undefined'){
     });
 }
 function startWorker(){
-  workerReady=false; ttLoadSent=false; worker=new Worker('app-worker.js?v=10');
+  workerReady=false; ttLoadSent=false; worker=new Worker('app-worker.js?v=11');
   worker.onmessage=ev=>{ const d=ev.data;
     if(d.type==='ready'){ workerReady=true;
       // Restore all past computation (TT dump) before any search;
@@ -1030,6 +1030,13 @@ function syncRealtimeUI(){
   if(!rt||rt.key!==currentRtKey()){
     info.textContent='リアルタイム分析（'+budgetLabel+'）：調べている…'; return; }
   const parts=[(rt.movesLen%2===0?'黒':'白')+'の手番'];
+  // Blank display must say why (2027-01-02 photo: 分析中 with no
+  // move and no reason while records were still loading).
+  if(!rt.pv.length&&!rt.eval){
+    if(!workerReady) parts.push('エンジンを読み込んでいる');
+    else if(typeof dbInfo!=='undefined'&&dbInfo&&dbInfo.merging)
+      parts.push('過去の解析記録を後ろで読み込んでいる');
+  }
   const mate=rtMateState();
   if(mate.eval) parts.push('評価 '+Analysis.evalText(mate.eval));
   if(rt.depth!=null) parts.push('深さ'+rt.depth);

@@ -1,6 +1,7 @@
 // Rapfi WASM worker for play and analysis. GPL-3.0-or-later.
 importScripts('rapfi-single-simd128.js');
 let mod=null, lines=[], curId=null, ttReady=false, queued=[], dbEnabled=false;
+let searchSeqCount=0; // searches run; merge re-snapshots while it grows
 let lastProgressAt=0, pendingProgress={}, curPvIdx=-1;
 // TT dump/load via FS_createDevice char device (FS.readFile not
 // exported by the glue; verified in Node: 500k search dump 2.2MB,
@@ -188,7 +189,10 @@ function mergeRecordMaps(base,chunkMaps,modes){
       if(mode==='labels-only'&&!isDeterminedLabel(rec0)) continue;
       const rec=mode==='labels-only'?normalizeLabelRecord(rec0):rec0;
       const old=base.get(ks);
-      if(!old||scoreBetter(recScore(rec),recScore(old))) base.set(ks,rec);
+      // Copy the record bytes: a subarray would keep the whole
+      // chunk buffer (about 2MB each) alive in the accumulated map.
+      if(!old||scoreBetter(recScore(rec),recScore(old)))
+        base.set(ks,rec.slice());
     }
   });
   return base;
@@ -211,6 +215,100 @@ function pruneDB(buf,limit){
       if('wld'.includes(label)||depth>=minDepth) keep.set(ks,rec);
     }
     const out=serializeRawDB(keep);
+    if(out.length<=cap||minDepth===45) return out;
+  }
+  return null;
+}
+// Yielding variants for the background merge. The merge runs in the
+// same worker as searches, and a search message cannot be handled
+// while a long synchronous parse/merge/serialise runs: measured
+// 2027-01-02, the final phase alone blocked the worker for about
+// 5.8s in the dev VM (base parse + merge + serialise + engine load),
+// during which realtime analysis showed 分析中 with no move at all.
+// These variants hand the worker back every few thousand records so
+// a queued search runs between slices. Results are identical.
+const yieldWorker=()=>new Promise(r=>setTimeout(r,0));
+async function parseRawDBAsync(buf){
+  try{
+    if(!buf||buf.length<4) return null;
+    const dv=new DataView(buf.buffer,buf.byteOffset,buf.byteLength);
+    const n=dv.getUint32(0,true);
+    if(n>4000000) return null;
+    let off=4; const map=new Map();
+    for(let i=0;i<n;i++){
+      const klen=dv.getUint16(off,true); off+=2;
+      const key=buf.subarray(off,off+klen); off+=klen;
+      const rlen=dv.getUint16(off,true); off+=2;
+      const rec=buf.subarray(off,off+rlen); off+=rlen;
+      if(off>buf.length) return null;
+      const ks=keyToString(key);
+      if(ks!==META_KEY){
+        const old=map.get(ks);
+        if(!old||scoreBetter(recScore(rec),recScore(old)))
+          map.set(ks,rec.slice());
+      }
+      if(i%8192===8191) await yieldWorker();
+    }
+    return off===buf.length?map:null;
+  }catch(e){ return null; }
+}
+async function mergeRecordMapsAsync(base,chunk,mode){
+  if(mode==='none') return base;
+  let i=0;
+  for(const [ks,rec0] of chunk){
+    if(mode!=='labels-only'||isDeterminedLabel(rec0)){
+      const rec=mode==='labels-only'?normalizeLabelRecord(rec0):rec0;
+      const old=base.get(ks);
+      if(!old||scoreBetter(recScore(rec),recScore(old)))
+        base.set(ks,rec.slice());
+    }
+    if(++i%8192===0) await yieldWorker();
+  }
+  return base;
+}
+async function serializeRawDBAsync(map){
+  const metaRec=new Uint8Array(5+15);
+  metaRec.set([0x63,0x68,0x61,0x72,0x73,0x65,0x74,0x3d,0x22,0x55,0x54,
+    0x46,0x2d,0x38,0x22],5);
+  let size=4+2+3+2+metaRec.length, i=0;
+  for(const [ks,rec] of map){
+    size+=4+ks.length+rec.length;
+    if(++i%16384===0) await yieldWorker();
+  }
+  const out=new Uint8Array(size); const dv=new DataView(out.buffer);
+  dv.setUint32(0,map.size+1,true); let o=4;
+  const put=(ks,rec)=>{
+    dv.setUint16(o,ks.length,true); o+=2;
+    for(let j=0;j<ks.length;j++) out[o+j]=ks.charCodeAt(j);
+    o+=ks.length;
+    dv.setUint16(o,rec.length,true); o+=2;
+    out.set(rec,o); o+=rec.length;
+  };
+  put(META_KEY,metaRec);
+  const keys=[...map.keys()].sort();
+  for(let k=0;k<keys.length;k++){
+    put(keys[k],map.get(keys[k]));
+    if(k%8192===8191) await yieldWorker();
+  }
+  return out;
+}
+async function pruneDBAsync(buf,limit){
+  const cap=limit||DB_SOFT_LIMIT_BYTES;
+  if(buf.length<=cap) return buf;
+  const map=await parseRawDBAsync(buf);
+  if(!map) return null;
+  for(const minDepth of [15,16,17,18,20,22,24,27,30,33,36,39,42,45]){
+    const keep=new Map(); let i=0;
+    for(const [ks,rec] of map){
+      if(rec.length>=5){
+        const label=String.fromCharCode(rec[0]);
+        const depth=new DataView(rec.buffer,rec.byteOffset,rec.byteLength)
+          .getInt16(3,true)>>2;
+        if('wld'.includes(label)||depth>=minDepth) keep.set(ks,rec);
+      }
+      if(++i%16384===0) await yieldWorker();
+    }
+    const out=await serializeRawDBAsync(keep);
     if(out.length<=cap||minDepth===45) return out;
   }
   return null;
@@ -476,13 +574,23 @@ function manifestMergeMode(manifest){
   return manifest.chunks.every(c=>chunkMergeMode(c)==='full')?
     'full':'labels-only';
 }
+async function fetchWithTimeout(url,opts,ms){
+  // A stalled fetch must never hold up play (2027-01-02 photo:
+  // realtime analysis stuck at 分析中 with no move shown while the
+  // manifest fetch had not returned; searches queue behind setup).
+  if(typeof AbortController==='undefined') return fetch(url,opts);
+  const ctl=new AbortController();
+  const timer=setTimeout(()=>ctl.abort(),ms);
+  try{ return await fetch(url,{...(opts||{}),signal:ctl.signal}); }
+  finally{ clearTimeout(timer); }
+}
 async function fetchManifest(){
   try{
     // The manifest decides whether chunks are read at all, so never
     // take it from cache: no-store plus a cache-busting query (a CDN
     // may ignore the request directive).
-    const r=await fetch('records-manifest.json?t='+Date.now(),
-      {cache:'no-store'});
+    const r=await fetchWithTimeout('records-manifest.json?t='+Date.now(),
+      {cache:'no-store'},10000);
     if(!r.ok) return null;
     return validateManifest(await r.json());
   }catch(e){ return null; }
@@ -495,8 +603,8 @@ async function sha256Hex(buf){
 async function fetchChunkBuffer(manifest,c){
   // Chunk file names are reused across versions, so key the URL
   // by version; the sha256 check catches anything stale anyway.
-  const r=await fetch(c.file+'?v='+encodeURIComponent(manifest.version),
-    {cache:'no-store'});
+  const r=await fetchWithTimeout(c.file+'?v='+
+    encodeURIComponent(manifest.version),{cache:'no-store'},60000);
   if(!r.ok) throw new Error('chunk fetch '+c.file);
   const buf=new Uint8Array(await r.arrayBuffer());
   if(buf.length!==c.bytes) throw new Error('chunk bytes '+c.file);
@@ -504,12 +612,12 @@ async function fetchChunkBuffer(manifest,c){
     throw new Error('chunk sha256 '+c.file);
   return buf;
 }
-function parseChunk(c,buf){
+async function parseChunk(c,buf){
   // Every chunk must match the manifest (bytes, sha256, record
   // count) and pass the raw-format walk; any failure aborts the
   // whole merge and the current records stay in use.
   if(!isRawDB(buf)) throw new Error('chunk format '+c.file);
-  const map=parseRawDB(buf);
+  const map=await parseRawDBAsync(buf);
   if(!map||map.size!==c.records) throw new Error('chunk records '+c.file);
   return map;
 }
@@ -598,11 +706,11 @@ async function mergeChunksInBackground(gen,state,manifest,mode,saved,chunkList){
     nextFetch=i+1<chunks.length?
       fetchChunkBuffer(manifest,chunks[i+1]):null;
     if(gen!==dbGeneration) return;
-    const map=parseChunk(chunks[i],buf);
+    const map=await parseChunk(chunks[i],buf);
     effective+=modes[i]==='full'?map.size:
       modes[i]==='labels-only'?
         [...map.values()].filter(isDeterminedLabel).length:0;
-    mergeRecordMaps(accum,[map],[modes[i]]);
+    await mergeRecordMapsAsync(accum,map,modes[i]);
     // Yield so a queued search message is not starved by parsing.
     await new Promise(r=>setTimeout(r,0));
     if(gen!==dbGeneration) return;
@@ -625,20 +733,34 @@ async function mergeChunksInBackground(gen,state,manifest,mode,saved,chunkList){
     postDbLoaded(state,saveBytes,saveMeta,null,false);
     return;
   }
-  let baseMap=null;
-  if(dbEnabled){
-    const raw=dumpRawDB();
-    if(raw) baseMap=parseRawDB(raw);
+  // Final phase, in yielding slices. Searches run between slices
+  // and write new records into the engine file, so the base is
+  // re-dumped and the phase repeated while searches keep landing
+  // (bounded: after three rounds the swap proceeds; the records
+  // from the last round's slices remain in the transposition table
+  // and the app's position records, only this file misses them).
+  let merged=null;
+  for(let attempt=0;attempt<3;attempt++){
+    const seqAtDump=searchSeqCount;
+    let baseMap=null;
+    if(dbEnabled){
+      const raw=dumpRawDB();
+      if(raw) baseMap=await parseRawDBAsync(raw);
+    }
+    if(!baseMap&&state.bytes){
+      const rawBase=rawDBBytes(state.bytes);
+      if(rawBase) baseMap=await parseRawDBAsync(rawBase);
+    }
+    if(gen!==dbGeneration) return;
+    if(!baseMap&&dbEnabled) throw new Error('base records unreadable');
+    if(!baseMap){ baseMap=new Map(); state.source='aggregated'; }
+    await mergeRecordMapsAsync(baseMap,accum,'full');
+    if(gen!==dbGeneration) return;
+    merged=await pruneDBAsync(await serializeRawDBAsync(baseMap));
+    if(!merged) throw new Error('merge prune failed');
+    if(gen!==dbGeneration) return;
+    if(searchSeqCount===seqAtDump) break;
   }
-  if(!baseMap&&state.bytes){
-    const rawBase=rawDBBytes(state.bytes);
-    if(rawBase) baseMap=parseRawDB(rawBase);
-  }
-  if(!baseMap&&dbEnabled) throw new Error('base records unreadable');
-  if(!baseMap){ baseMap=new Map(); state.source='aggregated'; }
-  mergeRecordMaps(baseMap,[accum],['full']);
-  const merged=pruneDB(serializeRawDB(baseMap));
-  if(!merged) throw new Error('merge prune failed');
   let mergedRecords=0;
   try{ mergedRecords=openDB(merged); }catch(e){ mergedRecords=0; }
   if(mergedRecords>0){
@@ -661,7 +783,7 @@ async function mergeChunksInBackground(gen,state,manifest,mode,saved,chunkList){
   }
 }
 async function fetchBundled(){
-  try{ const r=await fetch('rapfi-records.db?v=1');
+  try{ const r=await fetchWithTimeout('rapfi-records.db?v=1',null,30000);
     if(r.ok) return new Uint8Array(await r.arrayBuffer());
   }catch(e){}
   return null;
@@ -745,53 +867,54 @@ async function setupDB(userBytes,savedVersion,savedMeta){
   // contribute nothing. The merge runs in the background: the
   // records opened above are usable at once, and any failure
   // leaves them exactly as they are.
-  let merging=false;
-  if(!conversionFailed) try{
+  // The manifest check itself is background work too: searches
+  // queue behind setup, so awaiting the network here held the
+  // first move (and the realtime display) hostage to a slow or
+  // stalled fetch (2027-01-02 photo). Report the records at hand
+  // first, then check the manifest.
+  const state={source,records,aggregated,mergedMode,bytes};
+  postDbLoaded(state,saveBytes,saveMeta,mergeError,false);
+  if(conversionFailed) return;
+  const gen=++dbGeneration;
+  dbMergePromise=(async()=>{
     const manifest=await fetchManifest();
-    if(manifest){
-      const mode=manifestMergeMode(manifest);
-      const needMerge=manifest.version!==mergedVersion||
-        (mergedMode==='labels-only'&&mode==='full');
-      if(!needMerge){
-        // Already merged: refresh the side record when it is missing
-        // (bare version from before) or its provenance is stale.
-        if(!saved.hasSideRecord||saveMeta||
-           JSON.stringify(saved.engine)!==JSON.stringify(manifest.engine)||
-           JSON.stringify(saved.weights)!==JSON.stringify(manifest.weights))
-          saveMeta=makeSideRecord(mergedVersion,mergedMode,manifest,saved);
-      }else{
-        merging=true;
-        const gen=++dbGeneration;
-        const state={source,records,aggregated,mergedMode,bytes};
-        // Already merged the previous version in full: the delta
-        // (new or better records only) is enough, and much smaller
-        // than the whole set. Anything else reads the full chunks.
-        const chunkList=source==='saved'&&mergedMode==='full'&&
-          manifest.delta&&
-          manifest.delta.from_version===mergedVersion?
-          manifest.delta.chunks:null;
-        dbMergePromise=mergeChunksInBackground(gen,state,manifest,mode,saved,chunkList)
-          .catch(e=>{
-            if(gen!==dbGeneration) return;
-            // Keep the current records; retry next startup. The
-            // count may have grown by searches meanwhile, so only
-            // clear the merging flag with the state at hand.
-            postDbLoaded(state,null,null,String(e&&e.message||e),false);
-          })
-          .then(()=>{ if(gen===dbGeneration) dbMergePromise=null; });
-      }
+    if(!manifest||gen!==dbGeneration) return;
+    const mode=manifestMergeMode(manifest);
+    const needMerge=manifest.version!==mergedVersion||
+      (mergedMode==='labels-only'&&mode==='full');
+    if(!needMerge){
+      // Already merged: refresh the side record when it is missing
+      // (bare version from before) or its provenance is stale.
+      if(!saved.hasSideRecord||saveMeta||
+         JSON.stringify(saved.engine)!==JSON.stringify(manifest.engine)||
+         JSON.stringify(saved.weights)!==JSON.stringify(manifest.weights))
+        postDbLoaded(state,null,
+          makeSideRecord(mergedVersion,mergedMode,manifest,saved),
+          null,false);
+      return;
     }
-  }catch(e){ // keep the current records; retry next startup
-    mergeError=String(e&&e.message||e);
-  }
-  postDbLoaded({source,records,aggregated,mergedMode,bytes},
-    saveBytes,saveMeta,mergeError,merging);
+    // Already merged the previous version in full: the delta
+    // (new or better records only) is enough, and much smaller
+    // than the whole set. Anything else reads the full chunks.
+    const chunkList=source==='saved'&&mergedMode==='full'&&
+      manifest.delta&&
+      manifest.delta.from_version===mergedVersion?
+      manifest.delta.chunks:null;
+    postDbLoaded(state,null,null,null,true); // merging flag for the note
+    await mergeChunksInBackground(gen,state,manifest,mode,saved,chunkList);
+  })().catch(e=>{
+    if(gen!==dbGeneration) return;
+    // Keep the current records; retry next startup. The count may
+    // have grown by searches meanwhile, so only clear the merging
+    // flag with the state at hand.
+    postDbLoaded(state,null,null,String(e&&e.message||e),false);
+  }).then(()=>{ if(gen===dbGeneration) dbMergePromise=null; });
 }
-function dumpDB(){
+async function dumpDB(){
   if(!dbEnabled){ postMessage({type:'dbDump',bytes:null}); return; }
   try{
     const raw=dumpRawDB();
-    const buf=raw&&pruneDB(raw);
+    const buf=raw&&await pruneDBAsync(raw);
     if(!buf){ postMessage({type:'dbDump',bytes:null}); return; }
     const out=buf.slice();
     postMessage({type:'dbDump',bytes:out.buffer},[out.buffer]);
@@ -835,6 +958,7 @@ function dumpAll(){
   dumpTT(); dumpDB();
 }
 function runSearch(d){
+  searchSeqCount++;
   lines=[]; curId=d.id; curPvIdx=-1; pendingProgress={}; lastProgressAt=0;
   const send=c=>mod.sendCommand(c);
   send('START 15'); send('INFO rule '+d.rule); send('INFO thread_num 1');
@@ -866,6 +990,6 @@ onmessage=ev=>{
   if(d.type==='dumpTT'){ if(ttReady) dumpAll(); return; }
   if(d.type==='resetDB'){ if(ttReady) resetDB(); return; }
   if(d.type!=='search'&&d.type!=='analyze') return;
-  if(!ttReady||dbSetupPromise){ queued.push(d); return; }
+  if(!ttReady||dbSetupPromise){ queued=[d]; return; }
   runSearch(d);
 };
