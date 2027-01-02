@@ -987,6 +987,24 @@ function rtMateState(){
   return Analysis.mateDisplayState(effectiveRtEval(),rt.pv||[],
     !!(rt.pv&&rt.pv.length&&pvEndsInWin(rt.movesLen,rt.pv)));
 }
+// The tightest proven bound at this position: a completed winning
+// line proves its own length even when the engine bound that led to
+// it was looser (reconstruction found a 23-move line under +M31;
+// the next chunk's +M27 then replaced it and the display went
+// 23 -> 27, video 2027-01-02). Fold the line length into rt.eval
+// and confirmedBound so the shown number can only shrink.
+function tightenRtBound(){
+  if(!rt||!rt.eval||(rt.eval.kind!=='mate'&&rt.eval.kind!=='mated'))
+    return;
+  if(rt.pv&&rt.pv.length&&pvEndsInWin(rt.movesLen,rt.pv)){
+    const plies=Math.min(rt.eval.plies,rt.pv.length);
+    rt.eval={kind:rt.eval.kind,plies,
+      text:(rt.eval.kind==='mate'?'+M':'-M')+plies};
+    rt.confirmedBound=rt.confirmedBound==null?rt.pv.length:
+      Math.min(rt.confirmedBound,rt.pv.length);
+    rt.mateConfirmed=true;
+  }
+}
 function noteRtCarry(){
   // Only an engine-proven mate at THIS position seeds the carry;
   // a carried-only bound never re-seeds itself.
@@ -1201,7 +1219,11 @@ async function extendRealtimePv(){
           await new Promise(r=>setTimeout(r,100));
         }
         if(!rt||rt.key!==key||rtPaused) return null;
-        if(showProgress){ rt.pv=cur; draw(); }
+        // Do not paint the trial line: it grows ply by ply past the
+        // proven bound and backtracks, so the board repainted whole
+        // every step (video 2027-01-02: 34 numbered stones under
+        // +M20). The previously shown line stays until the finished
+        // result is known; progress is the note's move count only.
         extCurLen=cur.length; progressNote();
         const moves=state.moves.slice(0,base).concat(cur);
         const winnerMover=(ev.kind==='mate')===(cur.length%2===0);
@@ -1226,7 +1248,14 @@ async function extendRealtimePv(){
       if(pvEndsInWin(base,faster)&&faster.length<extended.length)
         extended=faster;
     }
-    rt.pv=extended; rt.extendedSig=(pvEndsInWin(base,extended)||!rtPaused)?sig:null;
+    // Keep a known winning line unless the new result is a winning
+    // line no longer than it: a failed/looser extension must not
+    // regress the display to a partial or longer line.
+    const oldWin=pvEndsInWin(base,rt.pv), newWin=pvEndsInWin(base,extended);
+    if(!oldWin||(newWin&&extended.length<=rt.pv.length)) rt.pv=extended;
+    else extended=rt.pv;
+    rt.extendedSig=(pvEndsInWin(base,extended)||!rtPaused)?sig:null;
+    tightenRtBound();
     noteRtCarry();
     const sec=Math.round((Date.now()-extStart)/1000);
     if(pvEndsInWin(base,extended)&&extended.length>bound)
@@ -1359,11 +1388,23 @@ function startRealtimeSearch(){
         Math.min(prevConfirmed,newEv.plies); }
     const oldUnconfirmed=oldMate&&
       (prevConfirmed==null||oldEv.plies<prevConfirmed);
-    const adopt=!oldMate||(newMate&&newEv.plies<oldEv.plies)||
+    // Proven bound includes a completed winning line's length, not
+    // just the engine bound: adopting a chunk looser than the shown
+    // line made the mate number grow (23 -> 27, video 2027-01-02).
+    const oldWinLen=pvEndsInWin(rt.movesLen,rt.pv)?rt.pv.length:null;
+    const provenBound=Math.min(
+      prevConfirmed==null?Infinity:prevConfirmed,
+      oldWinLen==null?Infinity:oldWinLen);
+    const adopt=provenBound!==Infinity?
+      (newMate&&(newEv.plies<provenBound||
+        (newEv.plies===provenBound&&oldWinLen==null&&
+         pvEndsInWin(rt.movesLen,search.bestPv||[])&&
+         (search.bestPv||[]).length<=provenBound))):
+      !oldMate||(newMate&&newEv.plies<oldEv.plies)||
       (oldUnconfirmed&&newEv&&
         !(newMate&&newEv.plies<=oldEv.plies))||
       (newMate&&newEv.plies===oldEv.plies&&
-        pvEndsInWin(rt.movesLen,search.bestPv||[])&&
+        (pvEndsInWin(rt.movesLen,search.bestPv||[])||!rt.pv.length)&&
         !pvEndsInWin(rt.movesLen,rt.pv))||
       // A seeded mate (previous line / record) that a full search
       // cannot confirm is dropped, never shown forever.
@@ -1371,6 +1412,7 @@ function startRealtimeSearch(){
         rt.spentNodes>=(unlimited?2000000:budget));
     if(adopt){ rt.pv=search.bestPv||[]; rt.eval=newEv;
       rt.candidates=search.candidates||[]; rt.extendedSig=null; }
+    tightenRtBound();
     if(search.depth!=null) rt.depth=Math.max(rt.depth||0,search.depth);
     rt.nodes=Math.max(rt.nodes||0,rt.spentNodes);
     // Records must not store an unconfirmed progress-only bound:
@@ -1503,26 +1545,34 @@ function onRealtimeProgress(line){
     if(m){ const pv=m[1].trim().split(/\s+/).map(s=>{
         const q=/(\d+),(\d+)/.exec(s); return q?{x:+q[1],y:+q[2]}:null;
       }).filter(Boolean);
-      // During mate refinement keep the known line unless progress
-      // already shows a complete shorter win; otherwise the display
-      // would regress to a longer/truncated line mid-chunk.
+      // Once a mate bound is shown, a progress line replaces the
+      // shown line only if it is a complete win within the bound
+      // (shorter, or the shown line is not complete yet); provisional
+      // lines otherwise repaint the whole board mid-chunk.
       const boundEv=effectiveRtEval();
-      const shorterWin=rt.mateRefining&&boundEv&&
-        (boundEv.kind==='mate'||boundEv.kind==='mated')&&
-        pvEndsInWin(rt.movesLen,pv)&&pv.length<=boundEv.plies;
+      const boundMate=boundEv&&
+        (boundEv.kind==='mate'||boundEv.kind==='mated');
+      const shorterWin=boundMate&&pvEndsInWin(rt.movesLen,pv)&&
+        pv.length<=boundEv.plies&&
+        (pv.length<boundEv.plies||!pvEndsInWin(rt.movesLen,rt.pv));
       const pvBetter=Realtime.mergeProgress(
         {depth:rt.depth,pv:rt.pv,eval:rt.eval},
         {depth:pending.rtChunkDepth||0,pv}).replaced;
-      if(pv.length&&pvBetter&&(!rt.mateRefining||shorterWin)&&
+      if(pv.length&&pvBetter&&(!boundMate||shorterWin||!rt.pv.length)&&
          !(rt.extendedSig&&Realtime.isPrefix(pv,rt.pv))){
         rt.pv=pv; rt.extendedSig=null; rt.extendNote='';
+        tightenRtBound();
       } }
     m=/^INFO EVAL (\S+)/.exec(line);
     if(m){ const ev=Analysis.parseEvalToken(m[1]);
       const boundEv=effectiveRtEval();
+      const boundMate=boundEv&&
+        (boundEv.kind==='mate'||boundEv.kind==='mated');
       const evBetter=!rt.eval||(pending.rtChunkDepth||0)>=(rt.depth||0);
-      if(evBetter&&(!rt.mateRefining||(ev&&(ev.kind==='mate'||ev.kind==='mated')&&
-         boundEv&&ev.plies<boundEv.plies))){
+      // A shown mate bound only shrinks: progress evals that are
+      // looser (or non-mate) never replace it.
+      if(evBetter&&(!boundMate||(ev&&(ev.kind==='mate'||ev.kind==='mated')&&
+         ev.plies<boundEv.plies))){
         if(ev&&boundEv&&ev.plies<boundEv.plies){
           rt.extendNote=''; rt.extendedSig=null;
           rt.reconstructFailedSig=null; }
@@ -1741,7 +1791,17 @@ async function analyzeMovesMateRefining(moves,budget,kind,rule,shouldContinue){
     const be=best&&best.bestEval, ne=search.bestEval;
     const bMate=be&&(be.kind==='mate'||be.kind==='mated');
     const nMate=ne&&(ne.kind==='mate'||ne.kind==='mated');
-    if(!best||!bMate||(nMate&&ne.plies<be.plies)) best=search;
+    // A completed winning line proves its length: a later chunk
+    // looser than that line must not replace it (mate number would
+    // grow, same shape as the realtime display bug).
+    const bWinLen=best&&best.bestPv&&best.bestPv.length&&
+      pvEndsInWin(moves.length,best.bestPv)?best.bestPv.length:null;
+    const bBound=bMate?Math.min(be.plies,
+      bWinLen==null?Infinity:bWinLen):null;
+    if(!best||!bMate||(nMate&&ne.plies<bBound)) best=search;
+    else if(bWinLen!=null&&be.plies>bWinLen)
+      best={...best,bestEval:{kind:be.kind,plies:bWinLen,
+        text:(be.kind==='mate'?'+M':'-M')+bWinLen}};
     best={...best,depth,totalNodes:spent};
     cacheSearchResult(moves,best,histBudget+budget);
     const ev=best.bestEval;
@@ -2648,7 +2708,11 @@ if($('hintBtn'))$('hintBtn').onclick=async()=>{
  if(!entry||!entry.search.bestMove){if(info)info.textContent='ヒントを調べられなかった。';return;}
  const s=entry.search;
  state.hints=state.hints||[];if(!state.hints.includes(i))state.hints.push(i);save();
- hintPv=s.bestPv||[s.bestMove];hintPvBlack=i%2===0;
+ // Same display rule as realtime: a line longer than the proven
+ // mate bound is not shown.
+ hintPv=Analysis.mateDisplayState(s.bestEval,s.bestPv||[s.bestMove],
+   !!((s.bestPv||[]).length&&pvEndsInWin(i,s.bestPv))).pv;
+ hintPvBlack=i%2===0;
  const expl=Explain.explainMove({rule:state.rule,moves:state.moves.slice(),
   moveIndex:i,actualMove:s.bestMove,bestMove:s.bestMove,bestEval:s.bestEval,
   actualEval:s.bestEval,grade:'最善手',candidates:s.candidates,bestPv:hintPv,
@@ -2656,7 +2720,8 @@ if($('hintBtn'))$('hintBtn').onclick=async()=>{
  const lines=(anaLevel==='beginner'?expl.beginner:expl.advanced);
  if(info)info.textContent='ヒント：最善手 '+Rules.coordName(s.bestMove.x,s.bestMove.y)+
   '、評価 '+evalText(s.bestEval)+'、読み筋 '+
-  hintPv.map(p=>Rules.coordName(p.x,p.y)).join(' ')+
+  (hintPv.length?hintPv.map(p=>Rules.coordName(p.x,p.y)).join(' '):
+   '最速の読み筋はまだ調べられていない')+
   '（解析局面数 '+fmtBudget(budget)+'。石は置かれていない。ヒント使用は棋譜に残る）'+
   (lines&&lines.length?'\n'+lines.join('\n'):'');
  draw();renderAnalysis();};

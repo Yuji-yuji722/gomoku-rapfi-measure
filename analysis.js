@@ -252,18 +252,27 @@
       return {state:'none',eval:ev||null,pv,bound:null,
         lineLength:null,knownLine:null,note:''};
     const bound=ev.plies;
-    if(endsInWin&&pv.length){
-      if(pv.length<=bound){
-        const shown={kind:ev.kind,plies:pv.length,
-          text:(ev.kind==='mate'?'+M':'-M')+pv.length};
-        return {state:'consistent',eval:shown,pv,bound:pv.length,
-          lineLength:pv.length,knownLine:pv,
-          note:'読み筋を最後まで調べた（'+pv.length+'手）'};
-      }
+    if(endsInWin&&pv.length&&pv.length<=bound){
+      const shown={kind:ev.kind,plies:pv.length,
+        text:(ev.kind==='mate'?'+M':'-M')+pv.length};
+      return {state:'consistent',eval:shown,pv,bound:pv.length,
+        lineLength:pv.length,knownLine:pv,
+        note:'読み筋を最後まで調べた（'+pv.length+'手）'};
+    }
+    // A line longer than the proven bound is never shown, whether or
+    // not it reaches five: during extension/reconstruction the trial
+    // line grows past the bound (video 2027-01-02: +M20 with 34
+    // numbered stones covering the board) and repainting it ply by
+    // ply makes the board jump around. Withhold it until a line
+    // within the bound is found.
+    if(pv.length>bound){
       return {state:'bound-shorter-than-line',eval:ev,pv:[],
         bound,lineLength:pv.length,knownLine:pv,
-        note:'最速の読み筋を調べ直している（手元の勝ち筋は'+
-          pv.length+'手で最速ではない）'};
+        note:endsInWin?
+          '最速の読み筋を調べ直している（手元の勝ち筋は'+
+            pv.length+'手で最速ではない）':
+          '最速の読み筋を調べ直している（手元の読み筋は'+
+            pv.length+'手で、詰み手数より長い）'};
     }
     return {state:'line-incomplete',eval:ev,pv,bound,
       lineLength:pv.length||null,knownLine:pv.length?pv:null,
